@@ -1,0 +1,4 @@
+Chaos++ Survivors (Nexus page: Relink Survivors Arena)
+
+1.0.0
+- First public release, for Granblue Fantasy: Relink 2.1.1.
