@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Offline UI preview: compiles the overlay sources directly and renders scenes to PNG on a real DX11 swapchain.
+       Usage: dotnet run -c Release (project tools/uipreview) with args: outDir [combat.rgba] [town.rgba] [filter] -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>ChaosSurvivors</RootNamespace>
+    <NoWarn>CS8618;CS8602</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Contracts.cs" Link="Mod/Contracts.cs" />
+    <Compile Include="../../Log.cs" Link="Mod/Log.cs" />
+    <Compile Include="../../Run/*.cs" LinkBase="Mod/Run" />
+    <Compile Include="../../Ui/*.cs" LinkBase="Mod/Ui" />
+    <EmbeddedResource Include="../../Ui/native_ui_catalog.tsv" LogicalName="native_ui_catalog.tsv" />
+    <EmbeddedResource Include="../../Run/vfx_catalog.tsv" LogicalName="vfx_catalog.tsv" />
+    <EmbeddedResource Include="../../Run/vfx_names.tsv" LogicalName="vfx_names.tsv" />
+    <Compile Include="../../Native/CursorUnlock.cs" Link="Mod/Native/CursorUnlock.cs" />
+    <Compile Include="../../Native/InputBlock.cs" Link="Mod/Native/InputBlock.cs" />
+    <Compile Include="../../tests/FakeBridge.cs" Link="Mod/FakeBridge.cs" />
+    <Reference Include="Reloaded.Mod.Interfaces" HintPath="../../lib/Reloaded.Mod.Interfaces.dll" />
+    <Reference Include="Reloaded.Hooks.Definitions" HintPath="../../lib/Reloaded.Hooks.Definitions.dll" />
+    <PackageReference Include="ImGui.NET" Version="1.91.6.1" />
+  </ItemGroup>
+  <Target Name="CopyCimguiNative" AfterTargets="Build">
+    <Copy SourceFiles="$(NuGetPackageRoot)imgui.net\1.91.6.1\runtimes\win-x64\native\cimgui.dll"
+          DestinationFolder="$(OutputPath)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

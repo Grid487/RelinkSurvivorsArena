@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Contracts.cs" Link="Contracts.cs" />
+    <Compile Include="../Run/*.cs" LinkBase="Run" />
+    <Compile Include="../Native/TrainingGate.cs" Link="Native/TrainingGate.cs" />
+    <Compile Include="../Native/EffectPlacement.cs" Link="Native/EffectPlacement.cs" />
+    <EmbeddedResource Include="../Run/vfx_catalog.tsv" LogicalName="vfx_catalog.tsv" />
+    <EmbeddedResource Include="../Run/vfx_names.tsv" LogicalName="vfx_names.tsv" />
+  </ItemGroup>
+</Project>

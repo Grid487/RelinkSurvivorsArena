@@ -1,0 +1,13 @@
+{
+  "ModId": "gbfr.chaos.survivors",
+  "ModName": "Chaos++ Survivors",
+  "ModAuthor": "Grid487",
+  "ModVersion": "1.0.0",
+  "ModDescription": "A 30-minute survival quest: growing hordes, a boss every four minutes, auto-cast spells, upgrades and shops. Offline only, for Relink 2.1.1. Needs GBFR Mod Manager and SharedLib Hooks.",
+  "ModDll": "gbfr.chaos.survivors.dll",
+  "CanUnload": false,
+  "HasExports": false,
+  "IsLibrary": false,
+  "ModDependencies": ["reloaded.sharedlib.hooks", "gbfrelink.utility.manager"],
+  "SupportedAppId": ["granblue_fantasy_relink.exe", "granblue_fantasy_relink.exe_dup"]
+}

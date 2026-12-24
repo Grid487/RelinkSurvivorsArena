@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs the installed GBFR Mod Manager's own data code with a stand-in loader, in every load order of the mods that
+       share files with Survivors, and writes the files the game would get. Driven by tools/check_mod_orders.py. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>ChaosSurvivors</RootNamespace>
+    <NoWarn>CA1416</NoWarn>
+    <Manager>../../../../Reloaded/Mods/gbfrelink.utility.manager</Manager>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Log.cs" Link="Mod/Log.cs" />
+    <Compile Include="../../Run/QuestPack.cs" Link="Mod/QuestPack.cs" />
+    <Compile Include="../../Native/QuestRegistration.cs" Link="Mod/QuestRegistration.cs" />
+    <Reference Include="$(Manager)/gbfrelink.utility.manager.dll" />
+    <Reference Include="$(Manager)/gbfrelink.utility.manager.Interfaces.dll" />
+    <Reference Include="$(Manager)/GBFRDataTools.Files.dll" />
+    <Reference Include="$(Manager)/GBFRDataTools.Hashing.dll" />
+    <Reference Include="$(Manager)/FlatSharp.Runtime.dll" />
+    <Reference Include="$(Manager)/Reloaded.Universal.Redirector.Interfaces.dll" />
+    <Reference Include="../../lib/Reloaded.Mod.Interfaces.dll" />
+  </ItemGroup>
+</Project>

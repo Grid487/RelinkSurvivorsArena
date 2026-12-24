@@ -1,0 +1,12 @@
+{
+  "ConfigVersion": 3,
+  "DurationSeconds": 1800,
+  "EnemyLimit": 300,
+  "BossLimit": 12,
+  "Seed": null,
+  "BlockGameInputInMenus": true,
+  "EnableProgressionUnlocks": true,
+  "DeveloperTools": false,
+  "CheckForUpdates": true,
+  "UpdateManifestUrl": "https://gist.githubusercontent.com/Grid487/chaos-survivors-version/raw/version.json"
+}
