@@ -397,8 +397,8 @@ internal sealed unsafe partial class NativeBridge
             _combatHooksActive = false;
             _paused = false;
             _conflux.CloseOffer();
-            StopRequests(_context);
-            ClearPendingEffects();
+            StopRequests(_context, allowBlocking: false);
+            ClearPendingEffects(allowBlocking: false);
             foreach (var actor in _actors.Values)
                 if (actor.Context == _context) Retire(actor.Handle.Key);
             Volatile.Write(ref _signalObjective, 2);

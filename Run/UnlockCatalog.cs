@@ -29,7 +29,8 @@ internal readonly record struct UnlockProgressStats(
     int CurrentRunSurvivalSeconds = 0,
     int CurrentRunEvolutions = 0,
     long CurrentRunGold = 0,
-    bool CurrentRunVictory = false);
+    bool CurrentRunVictory = false,
+    int TotalVictories = 0);
 
 internal sealed record UnlockDef(
     string Id,
@@ -55,6 +56,7 @@ internal static class UnlockCatalog
     public const string EncounterHistoriath = "encounter_historiath";
     public const string EncounterWager = "encounter_wager";
     public const string EncounterRolan = "encounter_rolan";
+    public const int ProtoBahamutUnlockEvolutions = 12;
 
     public static readonly string[] Categories = ["All", "Attacks", "Passives", "Runes", "Encounters", "Shop"];
 
@@ -62,43 +64,43 @@ internal static class UnlockCatalog
     [
         // ---- Attacks (10 unlockable weapons; 6 starter weapons always unlocked) ----
         new("atk_skyfall", "Skybound Initiate", "Attacks", UnlockCategory.Attacks,
-            "Attack · Skyfall", "Reach Level 10 in a single run.", "Skyfall",
-            s => (Math.Max(s.BestLevel, s.CurrentRunLevel), 10),
+            "Attack · Skyfall", "Reach Level 18 in a single run.", "Skyfall",
+            s => (Math.Max(s.BestLevel, s.CurrentRunLevel), 18),
             UnlocksUpgrades: [UpgradeId.Skyfall]),
 
         new("atk_phantom_flurry", "Gale Chaser", "Attacks", UnlockCategory.Attacks,
-            "Attack · Phantom Flurry", "Defeat 250 enemies total across runs.", "Phantom Flurry",
-            s => (s.TotalKills, 250),
+            "Attack · Phantom Flurry", "Defeat 3,500 enemies total across runs.", "Phantom Flurry",
+            s => (s.TotalKills, 3_500),
             UnlocksUpgrades: [UpgradeId.PhantomFlurry]),
 
         new("atk_primal_call", "Primal Awakening", "Attacks", UnlockCategory.Attacks,
-            "Attack · Primal Call", "Defeat 1 Boss.", "Primal Call",
-            s => (s.TotalBossesDefeated, 1),
+            "Attack · Primal Call", "Defeat 10 Bosses total across runs.", "Primal Call",
+            s => (s.TotalBossesDefeated, 10),
             UnlocksUpgrades: [UpgradeId.PrimalCall]),
 
         new("atk_world_sphere", "Arcarum Scholar", "Attacks", UnlockCategory.Attacks,
-            "Attack · World Sphere", "Evolve 1 Attack spell.", "World Sphere",
-            s => (s.TotalEvolutions, 1),
+            "Attack · World Sphere", "Evolve 4 Attack spells total across runs.", "World Sphere",
+            s => (s.TotalEvolutions, 4),
             UnlocksUpgrades: [UpgradeId.WorldSphere]),
 
         new("atk_gatekeeper_spin", "Blade Tempest", "Attacks", UnlockCategory.Attacks,
-            "Attack · Gatekeeper Spin", "Survive 5:00 in a single run.", "Gatekeeper Spin",
-            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 300),
+            "Attack · Gatekeeper Spin", "Survive 6:00 in a single run.", "Gatekeeper Spin",
+            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 360),
             UnlocksUpgrades: [UpgradeId.GatekeeperSpin]),
 
         new("atk_event_horizon", "Singularity Seeker", "Attacks", UnlockCategory.Attacks,
-            "Attack · Event Horizon", "Open 5 Treasure Chests total.", "Event Horizon",
-            s => (s.TotalChestsOpened, 5),
+            "Attack · Event Horizon", "Open 100 Treasure Chests total.", "Event Horizon",
+            s => (s.TotalChestsOpened, 100),
             UnlocksUpgrades: [UpgradeId.EventHorizon]),
 
         new("atk_prism_fracture", "Prismatic Vault", "Attacks", UnlockCategory.Attacks,
-            "Attack · Prism Fracture", "Earn 1,000 Gold in a single run.", "Prism Fracture",
-            s => (Math.Max(s.BestRunGold, s.CurrentRunGold), 1_000),
+            "Attack · Prism Fracture", "Earn 10,000 Gold in a single run.", "Prism Fracture",
+            s => (Math.Max(s.BestRunGold, s.CurrentRunGold), 10_000),
             UnlocksUpgrades: [UpgradeId.PrismFracture]),
 
         new("atk_stormcaller", "Thunderlord", "Attacks", UnlockCategory.Attacks,
-            "Attack · Stormcaller", "Defeat 1,500 enemies total across runs.", "Stormcaller",
-            s => (s.TotalKills, 1_500),
+            "Attack · Stormcaller", "Defeat 10,000 enemies total across runs.", "Stormcaller",
+            s => (s.TotalKills, 10_000),
             UnlocksUpgrades: [UpgradeId.Stormcaller]),
 
         new("atk_resonance_ring", "Harmonic Pulse", "Attacks", UnlockCategory.Attacks,
@@ -107,82 +109,82 @@ internal static class UnlockCatalog
             UnlocksUpgrades: [UpgradeId.ResonanceRing]),
 
         new("atk_proto_bahamut", "Wings of the Sky", "Attacks", UnlockCategory.Attacks,
-            "Union · Proto Bahamut", "Evolve 2 different Attack spells in a single run.", "Proto Bahamut",
-            s => (Math.Max(s.BestSingleRunEvolutions, s.CurrentRunEvolutions), 2),
+            "Union · Proto Bahamut", "Evolve 12 attack spells in total, across runs.", "Proto Bahamut",
+            s => (s.TotalEvolutions, ProtoBahamutUnlockEvolutions),
             UnlocksUpgrades: [UpgradeId.ProtoBahamut]),
 
         // ---- Passives (6 unlockable passives; 7 starter passives always unlocked) ----
         new("pas_duplicator", "Twin Barrage", "Passives", UnlockCategory.Passives,
-            "Passive · Duplicator", "Reach Level 15 in a single run.", "Duplicator",
-            s => (Math.Max(s.BestLevel, s.CurrentRunLevel), 15),
+            "Passive · Duplicator", "Reach Level 32 in a single run.", "Duplicator",
+            s => (Math.Max(s.BestLevel, s.CurrentRunLevel), 32),
             UnlocksUpgrades: [UpgradeId.Amount]),
 
         new("pas_skybound", "Skybound Overdrive", "Passives", UnlockCategory.Passives,
-            "Passive · Skybound Surge", "Survive 8:00 in a single run.", "Skybound Surge",
-            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 480),
+            "Passive · Skybound Surge", "Survive 10:00 in a single run.", "Skybound Surge",
+            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 600),
             UnlocksUpgrades: [UpgradeId.Skybound]),
 
         new("pas_arcane_arts", "Arcane Adept", "Passives", UnlockCategory.Passives,
-            "Passive · Arcane Arts", "Evolve 3 Attack spells total across runs.", "Arcane Arts",
-            s => (s.TotalEvolutions, 3),
+            "Passive · Arcane Arts", "Evolve 7 Attack spells total across runs.", "Arcane Arts",
+            s => (s.TotalEvolutions, 7),
             UnlocksUpgrades: [UpgradeId.ArcaneArts]),
 
         new("pas_primal_resonance", "Astral Bond", "Passives", UnlockCategory.Passives,
-            "Passive · Primal Resonance", "Defeat 3 Bosses total across runs.", "Primal Resonance",
-            s => (s.TotalBossesDefeated, 3),
+            "Passive · Primal Resonance", "Defeat 8 Bosses total across runs.", "Primal Resonance",
+            s => (s.TotalBossesDefeated, 8),
             UnlocksUpgrades: [UpgradeId.PrimalResonance]),
 
         new("pas_martial_force", "Relentless Vanguard", "Passives", UnlockCategory.Passives,
-            "Passive · Martial Force", "Defeat 1,000 enemies in a single run.", "Martial Force",
-            s => (Math.Max(s.BestSingleRunKills, s.CurrentRunKills), 1_000),
+            "Passive · Martial Force", "Defeat 2,000 enemies in a single run.", "Martial Force",
+            s => (Math.Max(s.BestSingleRunKills, s.CurrentRunKills), 2_000),
             UnlocksUpgrades: [UpgradeId.MartialForce]),
 
         new("pas_spell_echo", "Echoes of Eternity", "Passives", UnlockCategory.Passives,
-            "Passive · Spell Echo", "Survive 15:00 in a single run.", "Spell Echo",
-            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 900),
+            "Passive · Spell Echo", "Survive 15:00 in a single run or win a run.", "Spell Echo",
+            s => (s.TotalVictories > 0 || s.CurrentRunVictory ? 900 : Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 900),
             UnlocksUpgrades: [UpgradeId.SpellEcho]),
 
         // ---- Runes (4 packs unlocking 7 advanced Sierokarte Runes; 6 starter Runes always unlocked) ----
         new("rune_storm_frost", "Storm & Frost", "Runes", UnlockCategory.Runes,
-            "Runes · Tempest Surge & Glacial Nova", "Purchase 2 Runes from Sierokarte.", "Tempest Surge",
-            s => (s.TotalRunesPurchased, 2),
+            "Runes · Tempest Surge & Glacial Nova", "Purchase 4 Runes from Sierokarte.", "Tempest Surge",
+            s => (s.TotalRunesPurchased, 4),
             UnlocksRunes: [RuneId.TempestSurge, RuneId.GlacialNova]),
 
         new("rune_grim_harvester", "Grim Harvester", "Runes", UnlockCategory.Runes,
-            "Runes · Executioner's Mark & Reaper's Harvest", "Defeat 5 Bosses total across runs.", "Executioner's Mark",
-            s => (s.TotalBossesDefeated, 5),
+            "Runes · Executioner's Mark & Reaper's Harvest", "Defeat 20 Bosses total across runs.", "Executioner's Mark",
+            s => (s.TotalBossesDefeated, 20),
             UnlocksRunes: [RuneId.ExecutionersMark, RuneId.ReapersHarvest]),
 
         new("rune_blood_shadow", "Blood & Starlight", "Runes", UnlockCategory.Runes,
-            "Runes · Berserker's Heart & Astral Overdrive", "Reach Level 25 in a single run.", "Berserker's Heart",
-            s => (Math.Max(s.BestLevel, s.CurrentRunLevel), 25),
+            "Runes · Berserker's Heart & Astral Overdrive", "Reach Level 38 in a single run.", "Berserker's Heart",
+            s => (Math.Max(s.BestLevel, s.CurrentRunLevel), 38),
             UnlocksRunes: [RuneId.BerserkersHeart, RuneId.AstralOverdrive]),
 
         new("rune_adamant_bulwark", "Unbreakable Bastion", "Runes", UnlockCategory.Runes,
-            "Rune · Adamant Bulwark", "Survive 20:00 in a single run.", "Aegis Plate",
-            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 1_200),
+            "Rune · Adamant Bulwark", "Win 3 runs.", "Aegis Plate",
+            s => (s.TotalVictories, 3),
             UnlocksRunes: [RuneId.AdamantBulwark]),
 
         // ---- Encounters (3 major in-run systems) ----
         new("enc_historiath", "Seeker of Truth", "Encounters", UnlockCategory.Encounters,
-            "Encounter · Historiath's Mastery Atelier", "Survive 6:00 in a single run.", "Arcane Arts",
-            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 360),
+            "Encounter · Historiath's Mastery Atelier", "Survive 8:00 in a single run.", "Arcane Arts",
+            s => (Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 480),
             UnlocksEncounter: EncounterHistoriath),
 
         new("enc_wager_altar", "Lady Luck's Favor", "Encounters", UnlockCategory.Encounters,
-            "Encounter · Altars of Fortune (Wagers)", "Earn 1,500 Gold in a single run.", "Fortune",
-            s => (Math.Max(s.BestRunGold, s.CurrentRunGold), 1_500),
+            "Encounter · Altars of Fortune (Wagers)", "Earn 5,000 Gold in a single run.", "Fortune",
+            s => (Math.Max(s.BestRunGold, s.CurrentRunGold), 5_000),
             UnlocksEncounter: EncounterWager),
 
         new("enc_rolan", "Astral Artificer", "Encounters", UnlockCategory.Encounters,
-            "Encounter · Rolan's Astral Forge", "Survive 18:00 in a single run or complete a run.", "Primal Resonance",
-            s => (s.CompletedRuns > 0 || s.CurrentRunVictory ? 1_080 : Math.Max(s.BestSurvivalSeconds, s.CurrentRunSurvivalSeconds), 1_080),
+            "Encounter · Rolan's Astral Forge", "Win 2 runs.", "Primal Resonance",
+            s => (s.TotalVictories, 2),
             UnlocksEncounter: EncounterRolan),
 
         // ---- Shop (1 milestone unlocking the 6 advanced Shop upgrades) ----
         new("leg_advanced_shop", "Legacy of the Skyfarers", "Shop", UnlockCategory.Legacy,
-            "Shop · 6 Advanced Upgrades", "Purchase 3 Shop upgrade ranks.", "Might",
-            s => (s.TotalLegacyRanks, 3),
+            "Shop · 6 Advanced Upgrades", "Purchase 30 Shop upgrade ranks.", "Might",
+            s => (s.TotalLegacyRanks, 30),
             UnlocksMetaIds: [MetaIds.SkillPower, MetaIds.SummonPower, MetaIds.Duplicator, MetaIds.Armor, MetaIds.Skybound, MetaIds.Multicast]),
     ];
 

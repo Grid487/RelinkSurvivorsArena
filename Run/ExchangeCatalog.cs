@@ -17,6 +17,7 @@ internal static class ExchangeCatalog
     public const uint TransmarvelVoucherFallbackId = 0x58fc9b99u; // Verified in data.i item.tbl (code 21_0001, cat=4, sub=13, cap=99999)
     public const int TransmarvelVoucherFallbackMaxStock = 99_999;
     public const string TransmarvelVoucherFallbackSprite = "cmn_icitm_21_0001";
+    public const int TransmarvelVoucherGoldCost = 120;
     public const int RupiesPerUnit = 500_000;
     public const int RupiesGoldCost = 500;
     public const int MspPerUnit = 80_000;
@@ -61,7 +62,7 @@ internal static class ExchangeCatalog
             Description: "A voucher exchanged with Rolan for Passive EX promotions, substat rolls, and evolved-spell augments.",
             Category: "Currency",
             Rarity: 5,
-            GoldCostPerUnit: ComputeMaterialGoldPrice(4, 13, 5, 1, 0, 10),
+            GoldCostPerUnit: TransmarvelVoucherGoldCost,
             YieldPerUnit: 1,
             SpriteName: TransmarvelVoucherFallbackSprite,
             DefaultMaxStock: TransmarvelVoucherFallbackMaxStock,
@@ -165,7 +166,7 @@ internal static class ExchangeCatalog
             _ => 1_200,
         };
 
-        // Flagship R5 progression items (Damascus Ingot, Azurite's Splendor, Ambrosia, Transmarvel Voucher) sit higher.
+        // Flagship R5 progression items (Damascus Ingot, Azurite's Splendor, Ambrosia) sit higher.
         if (r == 5 && (categoryId is 3 or 4 || subType == 1 || tablePrice >= 18_000))
             baseCost = 2_400;
 
@@ -267,6 +268,9 @@ internal static class ExchangeCatalog
             int maxStock = catCaps.TryGetValue(catId, out int cap) ? cap : 999;
             int bundleSize = MaterialBundleSize(code);
             string displayName = bundleSize > 1 ? $"{name.Trim()} (x{bundleSize})" : name.Trim();
+            int goldCost = string.Equals(code, TransmarvelVoucherCode, StringComparison.OrdinalIgnoreCase)
+                ? TransmarvelVoucherGoldCost
+                : ComputeMaterialGoldPrice(catId, subType, rarity, tablePrice, onUseMsp, sellVoucher, bundleSize);
 
             list.Add(new ExchangeCatalogItem(
                 ItemId: itemId,
@@ -275,7 +279,7 @@ internal static class ExchangeCatalog
                 Description: (desc ?? string.Empty).Replace("\r\n", " ").Replace('\n', ' ').Trim(),
                 Category: ClassifyCategory(catId, subType),
                 Rarity: rarity,
-                GoldCostPerUnit: ComputeMaterialGoldPrice(catId, subType, rarity, tablePrice, onUseMsp, sellVoucher, bundleSize),
+                GoldCostPerUnit: goldCost,
                 YieldPerUnit: bundleSize,
                 SpriteName: $"cmn_icitm_{code}",
                 DefaultMaxStock: maxStock,

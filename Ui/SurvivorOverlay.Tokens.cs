@@ -2,7 +2,7 @@ namespace ChaosSurvivors.Ui;
 
 /// <summary>
 /// The one set of colours, type sizes, spacing and motion every Survivors screen uses. Values marked "Relink" are read from
-/// the game's own layout files (27,115 text elements and 6,037 animation clips).
+/// the game's own layout files (27,115 text elements and 6,037 animation clips; see research/UI_FAITHFUL_PASS.md).
 /// Nothing outside this file may define a colour or a font size: tools/check_presentation.py enforces it. Sound roles live in
 /// <see cref="UiCue"/>.
 /// </summary>

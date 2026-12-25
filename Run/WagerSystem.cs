@@ -103,7 +103,7 @@ internal sealed class WagerSystem
         BestWin = 0;
     }
 
-    public void Step(Vector3 player, int tick, int durationSeconds, Func<Vector3, Vector3> pickPos)
+    public void Step(Vector3 player, int tick, int durationSeconds, Func<Vector3, Vector3> pickPos, int pace = 1)
     {
         AltarAppearedThisTick = false;
         AltarExpiredThisTick = false;
@@ -120,9 +120,10 @@ internal sealed class WagerSystem
         for (int i = 0; i < AltarScheduleSeconds.Length; i++)
         {
             int slotSec = AltarScheduleSeconds[i];
-            if (slotSec >= durationSeconds - 60)
+            int slotTick = slotSec * RunDirector.TicksPerSecond / Math.Max(1, pace);
+            if (slotTick / (double)RunDirector.TicksPerSecond >= durationSeconds - 60)
                 continue;
-            if (tick != slotSec * RunDirector.TicksPerSecond)
+            if (tick != slotTick)
                 continue;
             AltarPresent = true;
             AltarId++;

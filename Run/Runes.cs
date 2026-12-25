@@ -23,7 +23,8 @@ internal sealed record RuneDefinition(
     float SummonGaugePerStar = 0f,
     int BaseExtraCount = 0,
     int ExtraCountPerStar = 0,
-    bool AppliesGlaciate = false);
+    bool AppliesGlaciate = false,
+    float Lv5CooldownSeconds = 0f);
 
 internal static class RuneCatalog
 {
@@ -46,60 +47,69 @@ internal static class RuneCatalog
             "On Damaged", "When damaged, chance to trigger a 7m Io flame explosion.",
             BaseChancePercent: 18f, ChancePerStar: 6f,
             BaseAtkMult: 66.5f, AtkMultPerStar: 28.1f,
-            RadiusMeters: 7.0f, BaseCooldownSeconds: 4.5f, CooldownDeltaPerStar: 0f),
+            RadiusMeters: 7.0f, BaseCooldownSeconds: 4.5f, CooldownDeltaPerStar: 0f,
+            Lv5CooldownSeconds: 3.2f),
 
         new(RuneId.CrimsonRetribution, "Umbral Retribution", "Attack", "cmn_icequ_02", "cmn_icskill_02_02",
             "On Crit Hit", "Critical hits can unleash Id's dark umbral explosion.",
             BaseChancePercent: 18f, ChancePerStar: 5f,
             BaseAtkMult: 28f, AtkMultPerStar: 12f,
-            RadiusMeters: 5.5f, BaseCooldownSeconds: 4.0f, CooldownDeltaPerStar: 0f),
+            RadiusMeters: 5.5f, BaseCooldownSeconds: 4.0f, CooldownDeltaPerStar: 0f,
+            Lv5CooldownSeconds: 2.8f),
 
         new(RuneId.TempestSurge, "Tempest Surge", "Attack", "cmn_icequ_02", "cmn_icskill_02_05",
             "On Skill Hit", "Character skills can conjure a 2.4s Furycane cyclone hitting every 0.4s.",
             BaseChancePercent: 25f, ChancePerStar: 7.5f,
             BaseAtkMult: 8.0f, AtkMultPerStar: 3.4f,
-            RadiusMeters: 6.5f, BaseCooldownSeconds: 6.0f, CooldownDeltaPerStar: 0f),
+            RadiusMeters: 6.5f, BaseCooldownSeconds: 6.0f, CooldownDeltaPerStar: 0f,
+            Lv5CooldownSeconds: 4.2f),
 
         new(RuneId.AegisPulse, "Aegis Pulse", "Defense", "cmn_icequ_03", "cmn_icskill_03_00",
             "On Damaged", "When hit, frost barrier heals and Glaciates attackers.",
             BaseChancePercent: 20f, ChancePerStar: 7f,
             BaseAtkMult: 24f, AtkMultPerStar: 10.4f,
             RadiusMeters: 6.0f, BaseCooldownSeconds: 8.0f, CooldownDeltaPerStar: 0f,
-            BaseHealFraction: 0.04f, HealPerStar: 0.015f, AppliesGlaciate: true),
+            BaseHealFraction: 0.04f, HealPerStar: 0.015f, AppliesGlaciate: true,
+            Lv5CooldownSeconds: 6.0f),
 
         new(RuneId.SiphoningFang, "Siphoning Fang", "Support", "cmn_icequ_04", "cmn_icskill_03_05",
             "On Crit Hit", "Critical hits trigger Fediel's dark malice burst and siphon life.",
             BaseChancePercent: 22f, ChancePerStar: 7f,
             BaseAtkMult: 25.6f, AtkMultPerStar: 11.2f,
             RadiusMeters: 4.5f, BaseCooldownSeconds: 3.5f, CooldownDeltaPerStar: 0f,
-            BaseHealFraction: 0.015f, HealPerStar: 0.005f),
+            BaseHealFraction: 0.015f, HealPerStar: 0.005f,
+            Lv5CooldownSeconds: 2.5f),
 
         new(RuneId.ChainLightning, "Chain Lightning", "Special", "cmn_icequ_05", "cmn_icskill_02_08",
             "On Hit", "Attacks can call Io's lightning bolts across several foes within 10m.",
             BaseChancePercent: 12f, ChancePerStar: 4f,
             BaseAtkMult: 32f, AtkMultPerStar: 14f,
             RadiusMeters: 10.0f, BaseCooldownSeconds: 4.5f, CooldownDeltaPerStar: 0f,
-            BaseExtraCount: 3, ExtraCountPerStar: 1),
+            BaseExtraCount: 3, ExtraCountPerStar: 1,
+            Lv5CooldownSeconds: 3.2f),
 
         new(RuneId.ExecutionersMark, "Executioner's Mark", "Attack", "cmn_icequ_02", "cmn_icskill_02_10",
             "On Hit (40% HP or less)", "Hitting weakened foes triggers Fediel's dark execution burst.",
             BaseChancePercent: 30f, ChancePerStar: 10f,
             BaseAtkMult: 48f, AtkMultPerStar: 20f,
-            RadiusMeters: 5.0f, BaseCooldownSeconds: 5.0f, CooldownDeltaPerStar: 0f),
+            RadiusMeters: 5.0f, BaseCooldownSeconds: 5.0f, CooldownDeltaPerStar: 0f,
+            Lv5CooldownSeconds: 3.5f),
 
         new(RuneId.PrimalEcho, "Primal Echo", "Special", "cmn_icequ_05", "cmn_icskill_05_00",
             "On SBA Hit", "Skybound Arts trigger Sandalphon's 11m supernova and boost Summon Gauge.",
             BaseChancePercent: 100f, ChancePerStar: 0f,
             BaseAtkMult: 88f, AtkMultPerStar: 36f,
             RadiusMeters: 11.0f, BaseCooldownSeconds: 10.0f, CooldownDeltaPerStar: 0f,
-            BaseSummonGauge: 0.10f, SummonGaugePerStar: 0.03f),
+            BaseSummonGauge: 0.10f, SummonGaugePerStar: 0.03f,
+            Lv5CooldownSeconds: 7.5f),
 
         new(RuneId.BerserkersHeart, "Berserker's Heart", "Trait", "cmn_icequ_01", "cmn_icskill_01_02",
             "On Hit (55% HP or less)", "Fighting wounded unleashes Id's Godmight fury burst and lifesteal.",
             BaseChancePercent: 25f, ChancePerStar: 7.5f,
             BaseAtkMult: 44f, AtkMultPerStar: 20f,
             RadiusMeters: 6.5f, BaseCooldownSeconds: 5.0f, CooldownDeltaPerStar: 0f,
-            BaseHealFraction: 0.025f, HealPerStar: 0.0075f),
+            BaseHealFraction: 0.025f, HealPerStar: 0.0075f,
+            Lv5CooldownSeconds: 3.5f),
 
         new(RuneId.GlacialNova, "Glacial Nova", "Defense", "cmn_icequ_03", "cmn_icskill_03_10",
             "Periodic (within 7m)", "Periodically emits Lancelot's 8m frost nova that Glaciates foes.",
@@ -112,7 +122,8 @@ internal static class RuneCatalog
             "On Enemy KO (within 14m)", "Nearby defeated foes can erupt into Fediel's 6m cursed blast.",
             BaseChancePercent: 22f, ChancePerStar: 7f,
             BaseAtkMult: 66.5f, AtkMultPerStar: 28.1f,
-            RadiusMeters: 6.0f, BaseCooldownSeconds: 2.5f, CooldownDeltaPerStar: 0f),
+            RadiusMeters: 6.0f, BaseCooldownSeconds: 2.5f, CooldownDeltaPerStar: 0f,
+            Lv5CooldownSeconds: 2.0f),
 
         new(RuneId.AstralOverdrive, "Astral Overdrive", "Special", "cmn_icequ_05", "cmn_icskill_05_04",
             "Every Few Hits", "Repeated strikes call Io's 8m Stargaze burst and heal.",
@@ -120,7 +131,8 @@ internal static class RuneCatalog
             BaseAtkMult: 36f, AtkMultPerStar: 16f,
             RadiusMeters: 8.0f, BaseCooldownSeconds: 5.5f, CooldownDeltaPerStar: 0f,
             BaseHealFraction: 0.03f, HealPerStar: 0.00875f,
-            BaseExtraCount: 16, ExtraCountPerStar: -2),
+            BaseExtraCount: 16, ExtraCountPerStar: -2,
+            Lv5CooldownSeconds: 3.8f),
 
         new(RuneId.AdamantBulwark, "Adamant Bulwark", "Defense", "cmn_icequ_03", "cmn_icskill_03_00",
             "Passive + On Damaged", "+DEF, stacking +DEF per hit taken, and a chance to heavily cut incoming damage.",
@@ -184,8 +196,13 @@ internal static class RuneCatalog
     public static float AtkMultAt(RuneDefinition def, int stars) =>
         def.BaseAtkMult + (Math.Clamp(stars, 1, MaxStars) - 1) * def.AtkMultPerStar;
 
-    public static float CooldownAt(RuneDefinition def, int stars) =>
-        Math.Max(1.0f, def.BaseCooldownSeconds + (Math.Clamp(stars, 1, MaxStars) - 1) * def.CooldownDeltaPerStar);
+    public static float CooldownAt(RuneDefinition def, int stars)
+    {
+        int s = Math.Clamp(stars, 1, MaxStars);
+        if (s == MaxStars && def.Lv5CooldownSeconds > 0f)
+            return Math.Max(1.0f, def.Lv5CooldownSeconds);
+        return Math.Max(1.0f, def.BaseCooldownSeconds + (s - 1) * def.CooldownDeltaPerStar);
+    }
 
     public static float HealFractionAt(RuneDefinition def, int stars) =>
         def.BaseHealFraction + (Math.Clamp(stars, 1, MaxStars) - 1) * def.HealPerStar;

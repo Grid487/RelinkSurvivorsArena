@@ -106,6 +106,7 @@ internal sealed class MetaProfileStore
     public int TotalMimicKills { get; private set; }
     public long BestRunGold { get; private set; }
     public int TotalBossesDefeated { get; private set; }
+    public int TotalVictories { get; private set; }
     public long BestWagerWin { get; private set; }
     public UnlockProgressStats UnlockStats { get; private set; }
     public int HighestDifficultyUnlocked { get; private set; }
@@ -139,6 +140,7 @@ internal sealed class MetaProfileStore
         TotalMimicKills = document.MimicKills;
         BestRunGold = document.BestRunGold;
         TotalBossesDefeated = document.TotalBossesDefeated;
+        TotalVictories = document.TotalVictories;
         BestWagerWin = document.BestWagerWin;
         var stats = BuildUnlockStats(document);
         var claimed = document.UnlockedIds is not null
@@ -203,7 +205,8 @@ internal sealed class MetaProfileStore
             BestLevel: document.BestLevel,
             BestSingleRunKills: document.BestSingleRunKills,
             BestSingleRunEvolutions: document.BestSingleRunEvolutions,
-            BestRunGold: document.BestRunGold);
+            BestRunGold: document.BestRunGold,
+            TotalVictories: document.TotalVictories);
     }
 
     public bool TryGrant(Guid runId, long currency)
@@ -264,13 +267,14 @@ internal sealed class MetaProfileStore
     /// <summary>
     /// Persists run-scoped meta telemetry (chest pity, mimic kills, best gold) without touching Currency or Ranks.
     /// </summary>
-    public bool TrySaveRunMeta(ChestPityState pity, int mimicKillsAdded, long victoryGold, int bossesDefeatedAdded = 0, long wagerWin = 0) => Mutate(document =>
+    public bool TrySaveRunMeta(ChestPityState pity, int mimicKillsAdded, long victoryGold, int bossesDefeatedAdded = 0, long wagerWin = 0, int victoriesAdded = 0) => Mutate(document =>
     {
         document.Dry3 = Math.Clamp(pity.Dry3, 0, RewardOdds.HardPity3);
         document.Dry5 = Math.Clamp(pity.Dry5, 0, RewardOdds.HardPity5);
         document.MimicKills += Math.Max(0, mimicKillsAdded);
         document.BestRunGold = Math.Max(document.BestRunGold, victoryGold);
         document.TotalBossesDefeated += Math.Max(0, bossesDefeatedAdded);
+        document.TotalVictories += Math.Max(0, victoriesAdded);
         document.BestWagerWin = Math.Max(document.BestWagerWin, wagerWin);
         return Update.Changed;
     });
@@ -292,10 +296,12 @@ internal sealed class MetaProfileStore
         long singleRunGold,
         IEnumerable<string>? newUnlockIds = null,
         int bossesAdded = 0,
-        IEnumerable<string>? newClaimableIds = null) => Mutate(document =>
+        IEnumerable<string>? newClaimableIds = null,
+        int victoriesAdded = 0) => Mutate(document =>
     {
         document.TotalKills += Math.Max(0, killsAdded);
         document.TotalBossesDefeated += Math.Max(0, bossesAdded);
+        document.TotalVictories += Math.Max(0, victoriesAdded);
         document.TotalChestsOpened += Math.Max(0, chestsAdded);
         document.TotalEvolutions += Math.Max(0, evolutionsAdded);
         document.TotalRunesPurchased += Math.Max(0, runesPurchasedAdded);
@@ -425,6 +431,7 @@ internal sealed class MetaProfileStore
         document.MimicKills = 0;
         document.BestRunGold = 0;
         document.TotalBossesDefeated = 0;
+        document.TotalVictories = 0;
         document.BestWagerWin = 0;
         document.TotalKills = 0;
         document.TotalChestsOpened = 0;
@@ -453,15 +460,16 @@ internal sealed class MetaProfileStore
             document.SetRank(def.Id, def.MaxRank);
         while (document.CompletedRuns.Count < 3)
             document.CompletedRuns.Add(Guid.NewGuid());
-        document.TotalKills = Math.Max(document.TotalKills, 5_000);
-        document.TotalBossesDefeated = Math.Max(document.TotalBossesDefeated, 10);
-        document.TotalChestsOpened = Math.Max(document.TotalChestsOpened, 25);
+        document.TotalKills = Math.Max(document.TotalKills, 10_000);
+        document.TotalBossesDefeated = Math.Max(document.TotalBossesDefeated, 20);
+        document.TotalChestsOpened = Math.Max(document.TotalChestsOpened, 100);
         document.TotalEvolutions = Math.Max(document.TotalEvolutions, 12);
         document.TotalRunesPurchased = Math.Max(document.TotalRunesPurchased, 12);
+        document.TotalVictories = Math.Max(document.TotalVictories, 3);
         document.MimicKills = Math.Max(document.MimicKills, 3);
         document.BestSurvivalSeconds = Math.Max(document.BestSurvivalSeconds, RunDirector.DefaultDurationSeconds);
         document.BestLevel = Math.Max(document.BestLevel, 40);
-        document.BestSingleRunKills = Math.Max(document.BestSingleRunKills, 1_500);
+        document.BestSingleRunKills = Math.Max(document.BestSingleRunKills, 2_000);
         document.BestSingleRunEvolutions = Math.Max(document.BestSingleRunEvolutions, 4);
         document.BestRunGold = Math.Max(document.BestRunGold, 15_000);
         document.UnlockedIds = UnlockCatalog.All.Select(u => u.Id).ToList();
@@ -607,6 +615,7 @@ internal sealed class MetaProfileStore
         public int MimicKills { get; set; }
         public long BestRunGold { get; set; }
         public int TotalBossesDefeated { get; set; }
+        public int TotalVictories { get; set; }
         public long BestWagerWin { get; set; }
         public int TotalKills { get; set; }
         public int TotalChestsOpened { get; set; }
@@ -682,7 +691,7 @@ internal sealed class MetaProfileStore
             CompletedRuns is not null && !CompletedRuns.Contains(Guid.Empty) &&
             CompletedRuns.ToHashSet().Count == CompletedRuns.Count &&
             Dry3 >= 0 && Dry5 >= 0 && MimicKills >= 0 && BestRunGold >= 0 &&
-            TotalBossesDefeated >= 0 && BestWagerWin >= 0 &&
+            TotalBossesDefeated >= 0 && TotalVictories >= 0 && BestWagerWin >= 0 &&
             TotalKills >= 0 && TotalChestsOpened >= 0 && TotalEvolutions >= 0 && TotalRunesPurchased >= 0 &&
             BestSurvivalSeconds >= 0 && BestLevel >= 0 && BestSingleRunKills >= 0 && BestSingleRunEvolutions >= 0;
     }

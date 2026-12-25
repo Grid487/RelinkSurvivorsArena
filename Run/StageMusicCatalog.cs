@@ -91,9 +91,13 @@ internal static class StageMusicCatalog
 /// </summary>
 internal sealed class StageMusicPlaylist
 {
+    // Audio keeps playing through frame hitches, so music steps use a wider bound than the 0.5 s simulation clamp.
+    internal const double MaxStepSeconds = 5.0;
+
     private readonly List<StageMusicTrack> _pool = [];
     private readonly List<StageMusicTrack> _bag = [];
     private string? _lastTrackId;
+    private StageMusicTrack? _pendingNext;
 
     public StageMusicTrack Current { get; private set; } = StageMusicCatalog.Default;
     public IReadOnlyList<StageMusicTrack> Pool => _pool;
@@ -113,6 +117,7 @@ internal sealed class StageMusicPlaylist
             _pool.Add(StageMusicCatalog.Default);
 
         _lastTrackId = null;
+        _pendingNext = null;
         RefillBag(rng);
         Current = PopNext(rng);
         ElapsedSeconds = 0;
@@ -125,34 +130,58 @@ internal sealed class StageMusicPlaylist
         _pool.Clear();
         _bag.Clear();
         _lastTrackId = null;
+        _pendingNext = null;
         Current = StageMusicCatalog.Default;
         ElapsedSeconds = 0;
         Active = false;
     }
 
-    public bool Advance(double deltaSeconds, RunRandom rng, out StageMusicTrack? nextTrack)
+    public bool Advance(double deltaSeconds, RunRandom rng, out StageMusicTrack? nextTrack) =>
+        Advance(deltaSeconds, rng, null, out nextTrack);
+
+    /// <summary>
+    /// Advances the real-time clock. When the current track finishes, the next bag entry is held pending and
+    /// offered to <paramref name="tryPlay"/>: the track, bag and clock commit only when it plays successfully,
+    /// so a failed Wwise call never skips a track or drops the current override.
+    /// </summary>
+    public bool Advance(double deltaSeconds, RunRandom rng, Func<StageMusicTrack, bool>? tryPlay, out StageMusicTrack? nextTrack)
     {
         nextTrack = null;
         if (!Active || _pool.Count <= 1 || !double.IsFinite(deltaSeconds) || deltaSeconds <= 0)
             return false;
 
-        ElapsedSeconds += Math.Min(0.1, deltaSeconds);
+        ElapsedSeconds = Math.Min(Current.DurationSeconds, ElapsedSeconds + Math.Min(MaxStepSeconds, deltaSeconds));
         if (ElapsedSeconds < Current.DurationSeconds)
             return false;
 
+        var next = _pendingNext ??= PeekNext(rng);
+        if (tryPlay is not null && !tryPlay(next))
+            return false;
+
+        _bag.RemoveAt(_bag.Count - 1);
+        Current = next;
+        _lastTrackId = Current.Id;
+        _pendingNext = null;
         ElapsedSeconds = 0;
-        Current = PopNext(rng);
         nextTrack = Current;
         return true;
     }
 
     public StageMusicTrack SkipNext(RunRandom rng)
     {
+        _pendingNext = null;
         if (!Active || _pool.Count <= 1)
             return Current;
         ElapsedSeconds = 0;
         Current = PopNext(rng);
         return Current;
+    }
+
+    private StageMusicTrack PeekNext(RunRandom rng)
+    {
+        if (_bag.Count == 0)
+            RefillBag(rng);
+        return _bag[^1];
     }
 
     private StageMusicTrack PopNext(RunRandom rng)

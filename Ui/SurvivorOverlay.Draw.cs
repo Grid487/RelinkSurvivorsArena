@@ -12,7 +12,6 @@ namespace ChaosSurvivors.Ui;
 internal sealed partial class SurvivorOverlay
 {
     private const int SlotRowCapacity = 6;
-    private const float TownHintSeconds = 10f;
     private const float ToastSeconds = 4.5f;
     private readonly Vector4[] _cardRects = new Vector4[12];
     private int _cardRectCount;
@@ -39,7 +38,7 @@ internal sealed partial class SurvivorOverlay
 
         var offerOpen = modalActive || nativeConfluxActive;
         if (!offerOpen)
-            DrawMarkers(draw, size, scale, hud.Markers ?? []);
+            DrawMarkers(draw, size, scale, hud.Markers ?? [], hud.MerchantStaySeconds);
 
         var menuOpen = modalActive && (hud.ActiveRuneShop is not null || hud.ActiveMasteryShop is not null || hud.ActiveRolanShop is not null || hud.ActiveWager is not null || hud.ActiveWagerCeremony is not null || hud.ActiveTreasure is not null || hud.Cards.Length > 0 || hud.BriefingOpen || hud.VictorySummary is not null);
         if (!menuOpen)
@@ -50,9 +49,12 @@ internal sealed partial class SurvivorOverlay
                 DrawPartyShields(draw, scale, hud);
                 DrawLoadout(draw, size, scale, hud.AttackSlots ?? [], hud.PassiveSlots ?? [], hud.PartyRunes);
                 DrawCustomMasteryStatuses(draw, size, scale, hud.CustomMasteryStatuses);
-                DrawSierokarteCutIn(draw, size, scale, hud);
-                DrawHistoriathCutIn(draw, size, scale, hud);
-                DrawRolanCutIn(draw, size, scale, hud);
+                if (!hud.NativeHudHidden && !DrawBossCutIn(draw, size, scale, hud))
+                {
+                    DrawSierokarteCutIn(draw, size, scale, hud);
+                    DrawHistoriathCutIn(draw, size, scale, hud);
+                    DrawRolanCutIn(draw, size, scale, hud);
+                }
                 DrawToast(draw, size, scale, offerOpen ? string.Empty : hud.Banner, hud.BannerKind);
                 if (!offerOpen) DrawUnlockToast(draw, size, scale, hud.UnlockToast);
                 if (_diagnosticsOpen)
@@ -181,6 +183,8 @@ internal sealed partial class SurvivorOverlay
             };
             HexTag(dl, new Vector2(cx - halfW + 18f * s, y0 + 2f * s), diffLabel, s, diffLeft, diffRight, diffRim, HudText, exactColors: true);
         }
+        if (hud.HyperMode)
+            DrawHyperTag(dl, new Vector2(cx - halfW + 18f * s, y0 + (hud.ActiveDifficulty != QuestDifficulty.Standard ? 29f : 2f) * s), s);
 
         // Left wing: foes and bosses.
         var lx = cx - 96f * s;
@@ -336,7 +340,7 @@ internal sealed partial class SurvivorOverlay
         if (hud.Sandbox?.Active == true)
             return hud.Sandbox.DummyFound ? "Sir Barrold Ready" : "Training Deck";
         int active = (int)Math.Floor(Math.Max(0, hud.ActiveSeconds));
-        int interval = Encounters.BossIntervalSeconds;
+        int interval = Math.Max(1, hud.BossIntervalSeconds);
         int nextBossSlot = active / interval + 1;
         bool more = nextBossSlot <= Encounters.BossSlotCount && nextBossSlot * interval < hud.DurationSeconds && hud.Status == "Combat";
         int until = Math.Max(0, nextBossSlot * interval - active);
@@ -394,6 +398,7 @@ internal sealed partial class SurvivorOverlay
     // Shield fractions are relative to max HP, so a capped shield covers half the gauge.
     private static void DrawPartyShields(ImDrawListPtr dl, float s, HudState hud)
     {
+        if (hud.NativeHudHidden) return;
         var party = hud.PartyShieldFractions;
         for (int i = 0; i < Math.Min(4, Math.Max(1, party?.Length ?? 0)); i++)
         {
@@ -870,7 +875,7 @@ internal sealed partial class SurvivorOverlay
 
     // ---- world markers (XP gems, treasure, spell cues, fallback damage numbers) ----
 
-    private void DrawMarkers(ImDrawListPtr draw, Vector2 size, float scale, HudMarker[] markers)
+    private void DrawMarkers(ImDrawListPtr draw, Vector2 size, float scale, HudMarker[] markers, int merchantStay)
     {
         foreach (var marker in markers)
         {
@@ -884,7 +889,7 @@ internal sealed partial class SurvivorOverlay
                 Glow(draw, clamped, r * 2.4f, Fade(GoldBright, 0.45f * pulse), 18);
                 DrawDiamond(draw, clamped, r, r * 1.15f, Tint(Umber25, 220), GoldBright, 2.0f * scale);
                 Coin(draw, clamped, 8f * scale, scale);
-                var sec = (int)MathF.Ceiling(Math.Clamp(marker.Strength, 0f, 1f) * 30f);
+                var sec = (int)MathF.Ceiling(Math.Clamp(marker.Strength, 0f, 1f) * merchantStay);
                 var lbl = $"SIERO {sec}s";
                 var lw = Measure(_small, Font.Caption * scale, lbl).X;
                 HudLabel(draw, _small, Font.Caption * scale, new Vector2(clamped.X - lw * 0.5f, clamped.Y + r + 3f * scale), GoldBright, lbl, scale, bold: true);
@@ -904,7 +909,7 @@ internal sealed partial class SurvivorOverlay
                 }
                 DrawDiamond(draw, c, 14f * scale, 18f * scale, Tint(Blue34, 246), Gold, 2f * scale);
                 DrawSparkle(draw, c, (8f + MathF.Sin(_animTime * 4f)) * scale, CyanBright);
-                string label = $"ROLAN  {(int)MathF.Ceiling(t * RolanCatalog.StayDurationSeconds)}s";
+                string label = $"ROLAN  {(int)MathF.Ceiling(t * merchantStay)}s";
                 var w = Measure(_small, Font.Label * scale, label).X;
                 HudLabel(draw, _small, Font.Label * scale, c + new Vector2(-w / 2, r + 3f * scale), GoldBright, label, scale, true);
                 continue;
@@ -918,7 +923,7 @@ internal sealed partial class SurvivorOverlay
                 Glow(draw, clamped, r * 2.4f, Fade(violet, 0.48f * pulse), 18);
                 DrawDiamond(draw, clamped, r, r * 1.15f, Tint(Blue22, 226), violet, 2.0f * scale);
                 DrawSparkle(draw, clamped, 9f * scale, GoldBright, 0.55f);
-                var sec = (int)MathF.Ceiling(Math.Clamp(marker.Strength, 0f, 1f) * 30f);
+                var sec = (int)MathF.Ceiling(Math.Clamp(marker.Strength, 0f, 1f) * merchantStay);
                 var lbl = $"HISTORIATH {sec}s";
                 var lw = Measure(_small, Font.Caption * scale, lbl).X;
                 HudLabel(draw, _small, Font.Caption * scale, new Vector2(clamped.X - lw * 0.5f, clamped.Y + r + 3f * scale), violet, lbl, scale, bold: true);
@@ -1396,27 +1401,5 @@ internal sealed partial class SurvivorOverlay
             y += rowH;
         }
         _ = titleW;
-    }
-
-    // ---- town prompt ----
-
-    private void DrawTownHint(ImDrawListPtr dl, Vector2 screen, float s)
-    {
-        var fadeIn = Math.Clamp(_townHintAge / 0.4f, 0f, 1f);
-        var fadeOut = Math.Clamp((TownHintSeconds - _townHintAge) / 0.8f, 0f, 1f);
-        var alpha = Math.Min(fadeIn, fadeOut);
-        if (alpha <= 0.01f) return;
-        var y = screen.Y * 0.6f;
-        var x = 26f * s;
-        var keyW = MeasureKeycap("F4", s);
-        var label = "Chaos++ Survivors Hub";
-        var sub = "Shop  ·  Music  ·  Attacks  ·  Passives  ·  Runes  ·  Masteries";
-        var w = keyW + 30f * s + Math.Max(Measure(_body, Font.Value * s, label).X, Measure(_small, Font.Caption * s, sub).X) + 40f * s;
-        var h = 52f * s;
-        FadePlate(dl, new Vector2(x - 26f * s, y), new Vector2(x + w, y + h), Fade(Tint(Navy18, 190), alpha), 0f, 0.35f, 12f * s);
-        dl.AddRectFilled(new Vector2(x - 26f * s, y), new Vector2(x - 23f * s, y + h), Fade(Gold, alpha));
-        Keycap(dl, new Vector2(x, y + h * 0.5f), "F4", s, alpha);
-        HudLabel(dl, _body, Font.Value * s, new Vector2(x + keyW + 12f * s, y + 6f * s), Fade(GoldBright, alpha), label, s, bold: true);
-        Text(dl, _small, Font.Caption * s, new Vector2(x + keyW + 12f * s, y + 30f * s), Fade(HudSoft, alpha), sub);
     }
 }

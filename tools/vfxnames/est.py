@@ -1,5 +1,10 @@
 """Parser for Granblue Fantasy: Relink ``.est`` effect containers.
 
+The format is PlatinumGames' EST container (same family as NieR:Automata /
+Bayonetta).  Everything below was measured on real files, not guessed; the
+numbers come from ``python tools/vfxnames/census.py`` (see
+``research/est_census.md``).
+
 Layout (all integers little-endian)::
 
     header          <4s7I>   magic b"EFF\\0", record_count, record_table_offset,

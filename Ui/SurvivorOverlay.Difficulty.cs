@@ -19,12 +19,19 @@ internal sealed partial class SurvivorOverlay
     private readonly Vector4[] _diffCardRects = new Vector4[DifficultyCatalog.Count];
     private Vector4 _diffConfirmRect;
     private Vector4 _diffCancelRect;
+    private bool _diffHyper;
+    private bool _diffFullHovered;
+    private bool _diffHyperHovered;
+    private Vector4 _diffFullRect;
+    private Vector4 _diffHyperRect;
 
     private void DrawDifficultySelect(ImDrawListPtr dl, Vector2 size, float s, DifficultySelectState state, string townName)
     {
         _cardRectCount = 0;
         _diffConfirmRect = default;
         _diffCancelRect = default;
+        _diffFullRect = default;
+        _diffHyperRect = default;
         Array.Clear(_diffCardRects);
 
         DrawF4Header(dl, size, s, "Select Difficulty", "Forgotten Sky  ·  Choose your challenge before embarking.",
@@ -44,7 +51,7 @@ internal sealed partial class SurvivorOverlay
 
         for (int i = 0; i < DifficultyCatalog.Count; i++)
         {
-            var spec = DifficultyCatalog.All[i];
+            var spec = DifficultyCatalog.Get((QuestDifficulty)i, _diffHyper);
             var p = new Vector2(leftX, contentTop + i * (cardH + cardGap));
             var q = new Vector2(leftX + leftW, p.Y + cardH);
             _diffCardRects[i] = new Vector4(p.X, p.Y, q.X, q.Y);
@@ -58,10 +65,12 @@ internal sealed partial class SurvivorOverlay
 
         DrawDifficultyInfoPanel(dl, new Vector2(rightX, contentTop), new Vector2(rightEdge, contentBot), s, state, _diffSelected);
 
-        var prompts = new List<Prompt>(3)
+        bool selectedUnlocked = DifficultyCatalog.IsUnlocked((QuestDifficulty)_diffSelected, state.HighestUnlocked, state.EnforceUnlocks);
+        var prompts = new List<Prompt>(4)
         {
             new(["W", "S", "^", "v", "(Dpad)"], "Select"),
-            new(["Enter", "(A)"], "Confirm", DifficultyCatalog.IsUnlocked((QuestDifficulty)_diffSelected, state.HighestUnlocked, state.EnforceUnlocks)),
+            new(["R", "(Y)"], _diffHyper ? "Full Run" : "Hyper", selectedUnlocked),
+            new(["Enter", "(A)"], "Confirm", selectedUnlocked),
             new(["Esc", "(B)"], state.FromQuestCounter ? "Cancel Quest" : "Close"),
         };
         LegendBar(dl, size, s, prompts);
@@ -117,7 +126,8 @@ internal sealed partial class SurvivorOverlay
             HexTag(dl, tagPos, status, s, Blue43, Blue32, CyanBright, HudText);
 
         string subtitle = unlocked
-            ? $"HP {spec.EnemyHpMultiplier:0.##}x  ·  DMG {spec.EnemyDamageMultiplier:0.##}x  ·  Rewards {spec.RewardsMultiplier:0.##}x"
+            ? $"HP {spec.EnemyHpMultiplier * (_diffHyper ? HyperMode.MobHpMultiplier : 1f):0.##}x  ·  DMG {spec.EnemyDamageMultiplier:0.##}x  ·  "
+                + (_diffHyper ? $"Gold {spec.RewardsMultiplier * HyperMode.GoldMultiplier:0.##}x" : $"Rewards {spec.RewardsMultiplier:0.##}x")
             : "Clear the preceding difficulty to reveal";
         float subSize = Font.Caption * s;
         Text(dl, _small, subSize, new Vector2(tx, titleY + 38f * s), subCol, FitText(_small, subSize, subtitle, MathF.Max(40f * s, right - tx)));
@@ -393,7 +403,7 @@ internal sealed partial class SurvivorOverlay
 
     private void DrawDifficultyInfoPanel(ImDrawListPtr dl, Vector2 min, Vector2 max, float s, DifficultySelectState state, int index)
     {
-        var spec = DifficultyCatalog.Get((QuestDifficulty)Math.Clamp(index, 0, DifficultyCatalog.Count - 1));
+        var spec = DifficultyCatalog.Get((QuestDifficulty)Math.Clamp(index, 0, DifficultyCatalog.Count - 1), _diffHyper);
         bool unlocked = DifficultyCatalog.IsUnlocked(spec.Id, state.HighestUnlocked, state.EnforceUnlocks);
         uint accent = unlocked ? TierPanelAccent(spec.Id) : Fade(InkFaint, 0.9f);
         FrostPanel(dl, min, max, s, unlocked && spec.Id == QuestDifficulty.Ultimate ? Frost.Gold : Frost.Normal);
@@ -418,7 +428,7 @@ internal sealed partial class SurvivorOverlay
         float tagW = MeasureHexTag(tierTag, s);
         float titleSize = Font.Title32 * s;
         TextBold(dl, _title, titleSize, new Vector2(ex0, min.Y + 26f * s), Ink,
-            FitText(_title, titleSize, spec.Name, innerW - tagW - 40f * s), s);
+            FitText(_title, titleSize, spec.Name, innerW - tagW - (_diffHyper ? 140f : 40f) * s), s);
 
         float tagY = min.Y + 32f * s;
         float tagRight = ex1;
@@ -430,17 +440,19 @@ internal sealed partial class SurvivorOverlay
             tagRight -= cw + 8f * s;
         }
         HexTag(dl, new Vector2(tagRight - tagW, tagY), tierTag, s, tagCols.Left, tagCols.Right, tagCols.Rim, HudText);
+        if (_diffHyper)
+            DrawHyperTag(dl, new Vector2(tagRight - tagW - 8f * s - MeasureHexTag("HYPER", s), tagY), s);
 
         DrawDiamond(dl, new Vector2(ex0 + 5f * s, min.Y + 80f * s), 4.5f * s, 4.5f * s, accent);
         float taglineSize = Font.Body * s;
         Text(dl, _body, taglineSize, new Vector2(ex0 + 18f * s, min.Y + 68f * s), InkSoft,
-            FitText(_body, taglineSize, spec.Tagline, innerW - 24f * s));
+            FitText(_body, taglineSize, _diffHyper ? HyperTagline : spec.Tagline, innerW - 24f * s));
 
         DrawOrnateRule(dl, new Vector2(ex0, min.Y + 100f * s), new Vector2(ex1, min.Y + 100f * s), Fade(accent, 0.65f), 1.2f * s, s);
 
         // Section 1: Combat & Rewards
         float y = SectionTab(dl, new Vector2(ex0 - 4f * s, min.Y + 112f * s), "Combat & Rewards", ex1, s,
-            spec.Id == QuestDifficulty.Standard ? "Baseline values" : "Exact modifiers") + 2f * s;
+            spec.Id == QuestDifficulty.Standard && !_diffHyper ? "Baseline values" : "Exact modifiers") + 2f * s;
         float rowH = 33f * s;
         bool hpUp = spec.EnemyHpMultiplier > 1.0001f;
         bool dmgUp = spec.EnemyDamageMultiplier > 1.0001f;
@@ -450,6 +462,10 @@ internal sealed partial class SurvivorOverlay
         string hpText = hpUp
             ? $"{spec.EnemyHpMultiplier:0.00}x  (+{(spec.EnemyHpMultiplier - 1f) * 100f:0}%)"
             : "Base (1.00x)";
+        if (_diffHyper && (MathF.Abs(HyperMode.MobHpMultiplier - 1f) > 0.0001f || MathF.Abs(HyperMode.BossHpMultiplier - 1f) > 0.0001f))
+        {
+            hpText = $"Foes {spec.EnemyHpMultiplier * HyperMode.MobHpMultiplier:0.00}x  ·  Bosses {spec.EnemyHpMultiplier * HyperMode.BossHpMultiplier:0.00}x";
+        }
         uint hpCol = hpUp ? InkRed : Ink;
         LeaderRow(dl, ex0, ex1, y, rowH, "Enemy HP", hpText, InkSoft, hpCol, s, hpUp ? hpCol : 0);
         y += rowH;
@@ -471,6 +487,11 @@ internal sealed partial class SurvivorOverlay
         string rewardText = rewardUp
             ? $"{spec.RewardsMultiplier:0.00}x Gold & XP  (+{(spec.RewardsMultiplier - 1f) * 100f:0}%)"
             : "Base (1.00x Gold & XP)";
+        if (_diffHyper)
+        {
+            rewardUp = true;
+            rewardText = $"{spec.RewardsMultiplier * HyperMode.GoldMultiplier:0.00}x Gold  ·  {spec.RewardsMultiplier * HyperMode.XpMultiplier:0.00}x XP";
+        }
         uint rewardCol = rewardUp ? InkGold : Ink;
         LeaderRow(dl, ex0, ex1, y, rowH, "Quest Rewards", rewardText, InkSoft, rewardCol, s, rewardUp ? rewardCol : 0);
 
@@ -520,9 +541,72 @@ internal sealed partial class SurvivorOverlay
         float btnH = 46f * s;
         float btnBot = max.Y - 26f * s;
         float btnTop = btnBot - btnH;
+        DrawRunLengthPicker(dl, ex0, ex1, btnTop - 172f * s, btnTop - 18f * s, s);
         DrawDifficultyActionBar(dl, ex0, ex1, btnTop, btnBot, s, true,
             state.FromQuestCounter ? "Accept Quest" : "Confirm Difficulty",
             state.FromQuestCounter ? "Cancel Quest" : "Close");
+    }
+
+    private static readonly string HyperTagline =
+        $"The full trial in {F4Time(HyperMode.RunDurationSeconds)}: twice the pace, same seven bosses.";
+
+    /// <summary>Hyper is a run format, not a difficulty tier, so it gets its own hot orange instead of a tier colour.</summary>
+    private float DrawHyperTag(ImDrawListPtr dl, Vector2 pos, float s, float alpha = 1f) =>
+        HexTag(dl, pos, "HYPER", s, Fade(Bronze62, alpha), Fade(Red43, alpha), Fade(Amber89, alpha), Fade(HudText, alpha), exactColors: true);
+
+    /// <summary>Full run or Hyper, side by side. The active half is lit; R / Y or a click switches.</summary>
+    private void DrawRunLengthPicker(ImDrawListPtr dl, float x0, float x1, float top, float bot, float s)
+    {
+        float y = SectionTab(dl, new Vector2(x0 - 4f * s, top), "Run Length", x1, s, "Works on every difficulty") + 8f * s;
+        float gap = 14f * s, w = (x1 - x0 - gap) * 0.5f;
+        int fullInterval = Encounters.BossIntervalSeconds, hyperInterval = Encounters.BossIntervalSeconds / HyperMode.Pace;
+        Vector4 Option(float x, bool hyper, bool active, bool hovered, string name, int seconds, string detail)
+        {
+            var p = new Vector2(x, y);
+            var q = new Vector2(x + w, bot);
+            uint title, body, clock;
+            if (active)
+            {
+                uint left = hyper ? Rose29 : Blue32, right = hyper ? Bronze32 : Blue43;
+                uint rim = hyper ? Amber89 : CyanBright;
+                dl.AddRect(p - new Vector2(2f * s), q + new Vector2(2f * s), Fade(hyper ? Bronze72 : Cyan, 0.4f + 0.3f * Breath), 3f * s, ImDrawFlags.None, 2.4f * s);
+                dl.AddRectFilledMultiColor(p, q, left, right, right, left);
+                if (hyper)
+                {
+                    // Speed streaks run through the lit Hyper half.
+                    dl.PushClipRect(p, q, true);
+                    for (int i = 0; i < 7; i++)
+                    {
+                        float len = (90f + i * 23f % 70f) * s;
+                        float travel = (_animTime * (210f + i * 37f) + i * 131f) * s % (w + len * 2f) - len;
+                        float ly = p.Y + (q.Y - p.Y) * (i % 2 == 0 ? 0.06f + i * 0.02f : 0.80f + i * 0.03f); // above and below the words
+                        QuadGradient(dl, new(p.X + travel, ly), new(p.X + travel + len, ly), new(p.X + travel + len, ly + 1.6f * s), new(p.X + travel, ly + 1.6f * s),
+                            Fade(Bronze72, 0f), Fade(Amber87, 0.5f), Fade(Amber87, 0.5f), Fade(Bronze72, 0f));
+                    }
+                    dl.PopClipRect();
+                }
+                dl.AddRect(p, q, rim, 2f * s, ImDrawFlags.None, 1.8f * s);
+                title = HudText; body = hyper ? Amber93b : HudSoft; clock = hyper ? Amber89 : CyanBright;
+            }
+            else
+            {
+                dl.AddRectFilled(p, q, Tint(White, hovered ? (byte)150 : (byte)92), 2f * s);
+                dl.AddRect(p, q, Fade(InkSoft, hovered ? 0.95f : 0.55f), 2f * s, ImDrawFlags.None, 1.2f * s);
+                title = Ink; body = InkSoft; clock = InkSoft;
+            }
+            float pad = 18f * s, titleSize = Font.Head24 * s, clockSize = Font.Head28 * s, bodySize = Font.Label * s;
+            float block = titleSize + bodySize + 12f * s, ty = (p.Y + q.Y - block) * 0.5f - 2f * s;
+            string time = F4Time(seconds);
+            float tw = Measure(_title, clockSize, time).X;
+            TextBold(dl, _title, titleSize, new Vector2(p.X + pad, ty), title, name, s * 0.7f);
+            TextBold(dl, _title, clockSize, new Vector2(q.X - pad - tw, ty - 3f * s), clock, time, s * 0.7f);
+            Text(dl, _body, bodySize, new Vector2(p.X + pad, ty + titleSize + 10f * s), body, FitText(_body, bodySize, detail, w - pad * 2f));
+            return new Vector4(p.X, p.Y, q.X, q.Y);
+        }
+        _diffFullRect = Option(x0, false, !_diffHyper, _diffFullHovered, "Full Run", RunDirector.DefaultDurationSeconds,
+            $"A boss every {F4Time(fullInterval)}");
+        _diffHyperRect = Option(x0 + w + gap, true, _diffHyper, _diffHyperHovered, "Hyper", HyperMode.RunDurationSeconds,
+            $"A boss every {F4Time(hyperInterval)}  ·  {HyperMode.XpMultiplier:0.#}x XP  ·  {HyperMode.GoldMultiplier:0.#}x Gold");
     }
 
     private void DrawLockedDifficultyPanel(ImDrawListPtr dl, Vector2 min, Vector2 max, float ex0, float ex1, float innerW, float s,

@@ -87,6 +87,144 @@ internal sealed partial class SurvivorOverlay
         return (int)Math.Clamp(Math.Min(afford, room), 1L, 999L);
     }
 
+    internal static string FormatExchangeButtonItemName(ExchangeCatalogItem item) => item.Kind switch
+    {
+        ExchangeKind.Rupies => "Rupies",
+        ExchangeKind.Msp => "MSP",
+        _ => StripTrailingBundleSuffix(item.Name),
+    };
+
+    private static string StripTrailingBundleSuffix(string name)
+    {
+        if (!name.EndsWith(')')) return name;
+        int open = name.LastIndexOf(" (x", StringComparison.Ordinal);
+        if (open <= 0) return name;
+        var span = name.AsSpan(open + 3, name.Length - open - 4);
+        if (span.IsEmpty) return name;
+        foreach (char ch in span)
+            if (ch is not (>= '0' and <= '9' or ',')) return name;
+        return name[..open];
+    }
+
+    private static void DrawExchangeInlineItemIcon(ImDrawListPtr dl, Vector2 center, float size, ExchangeCatalogItem item, uint rarAccent, float alpha)
+    {
+        if (s_ui is { } kit && kit.TryGet(item.SpriteName, out var sp))
+        {
+            var img = sp.Image;
+            float aspect = img.X / Math.Max(1f, img.Y);
+            float drawH = size;
+            float drawW = drawH * aspect;
+            if (drawW > size)
+            {
+                drawW = size;
+                drawH = drawW / Math.Max(0.1f, aspect);
+            }
+            var a = new Vector2(center.X - drawW * 0.5f, center.Y - drawH * 0.5f);
+            var b = new Vector2(center.X + drawW * 0.5f, center.Y + drawH * 0.5f);
+            ImageRect(kit, dl, item.SpriteName, sp, a, b, Fade(White, alpha));
+            return;
+        }
+        DrawDiamond(dl, center, size * 0.34f, size * 0.34f, Fade(rarAccent, alpha));
+    }
+
+    private void DrawExchangeConfirmButton(ImDrawListPtr dl, Vector2 btnMin, Vector2 btnMax, float s,
+        ExchangeCatalogItem selItem, uint rarAcc, long totalCost, long totalYield, long bankedGold,
+        long room, bool atCap, bool overCap, bool affordableQty, bool canExchange)
+    {
+        float bh = btnMax.Y - btnMin.Y;
+        float midY = btnMin.Y + bh * 0.5f;
+        float availW = (btnMax.X - btnMin.X) - 28f * s;
+        float keysW = canExchange ? MeasureKeycap("Enter", s) + 4f * s + MeasurePadGlyph("A", s) + 12f * s : 0f;
+        string itemName = FormatExchangeButtonItemName(selItem);
+        float iconAlpha = canExchange ? 1f : 0.78f;
+
+        if (atCap)
+        {
+            const string capPrefix = "At maximum capacity  ·  ";
+            float lsz = Font.Lead * s;
+            float iconSz = lsz * 1.18f;
+            float iconGap = 6f * s;
+            float prefW = Measure(_body, lsz, capPrefix).X;
+            string fitItem = FitText(_body, lsz, itemName, Math.Max(32f * s, availW - prefW - iconSz - iconGap));
+            float itemW = Measure(_body, lsz, fitItem).X;
+            float totalW = prefW + iconSz + iconGap + itemW;
+            float x = (btnMin.X + btnMax.X) * 0.5f - totalW * 0.5f;
+            float ty = midY - lsz * 0.5f - 1f * s;
+            TextBold(dl, _body, lsz, new Vector2(x, ty), InkGold, capPrefix, s);
+            x += prefW;
+            DrawExchangeInlineItemIcon(dl, new Vector2(x + iconSz * 0.5f, midY), iconSz, selItem, rarAcc, iconAlpha);
+            x += iconSz + iconGap;
+            TextBold(dl, _body, lsz, new Vector2(x, ty), InkGold, fitItem, s);
+            return;
+        }
+
+        const string leadText = "Exchange ";
+        string costText = $"{totalCost:N0} Gold for ";
+        string amountText = $"+{totalYield:N0} ";
+        string suffix = overCap ? $"  (max qty {room:N0})"
+            : !affordableQty ? $"  (need {totalCost - bankedGold:N0} more)"
+            : string.Empty;
+
+        // Pick the largest shared token size that shows the full item name; truncate only the item name if still tight.
+        float chosenSize = Font.Body * s;
+        foreach (float candidate in new[] { Font.Lead, Font.Value, Font.Body })
+        {
+            float sz = candidate * s;
+            float iSz = sz * 1.18f;
+            float iGap = 5f * s;
+            float needed = keysW
+                + Measure(_body, sz, leadText).X
+                + iSz + iGap + Measure(_body, sz, costText).X
+                + iSz + iGap + Measure(_body, sz, amountText + itemName).X
+                + (suffix.Length > 0 ? Measure(_body, sz, suffix).X : 0f);
+            if (needed <= availW)
+            {
+                chosenSize = sz;
+                break;
+            }
+        }
+
+        float iconSize = chosenSize * 1.18f;
+        float iconGap2 = 5f * s;
+        float leadW = Measure(_body, chosenSize, leadText).X;
+        float costW = Measure(_body, chosenSize, costText).X;
+        float amtW = Measure(_body, chosenSize, amountText).X;
+        float suffixW = suffix.Length > 0 ? Measure(_body, chosenSize, suffix).X : 0f;
+        float fixedW = keysW + leadW + iconSize + iconGap2 + costW + iconSize + iconGap2 + amtW + suffixW;
+        string fitName = FitText(_body, chosenSize, itemName, Math.Max(32f * s, availW - fixedW));
+        float nameW = Measure(_body, chosenSize, fitName).X;
+        float curX = (btnMin.X + btnMax.X) * 0.5f - (fixedW + nameW) * 0.5f;
+        float textY = midY - chosenSize * 0.5f - 1f * s;
+        uint mainInk = canExchange ? White : Ink;
+
+        if (canExchange)
+        {
+            float kx = curX;
+            kx += Keycap(dl, new Vector2(kx, midY), "Enter", s) + 4f * s;
+            PadGlyph(dl, new Vector2(kx, midY), "A", s);
+            curX += keysW;
+        }
+
+        TextBold(dl, _body, chosenSize, new Vector2(curX, textY), mainInk, leadText, s);
+        curX += leadW;
+
+        // NativeCoin draws cmn_main_coin01 at r * 2.3f visible diameter.
+        Coin(dl, new Vector2(curX + iconSize * 0.5f, midY), iconSize / 2.3f, s, iconAlpha);
+        curX += iconSize + iconGap2;
+
+        TextBold(dl, _body, chosenSize, new Vector2(curX, textY), mainInk, costText, s);
+        curX += costW;
+
+        DrawExchangeInlineItemIcon(dl, new Vector2(curX + iconSize * 0.5f, midY), iconSize, selItem, rarAcc, iconAlpha);
+        curX += iconSize + iconGap2;
+
+        TextBold(dl, _body, chosenSize, new Vector2(curX, textY), mainInk, amountText + fitName, s);
+        curX += amtW + nameW;
+
+        if (suffix.Length > 0)
+            TextBold(dl, _body, chosenSize, new Vector2(curX, textY), InkRed, suffix, s);
+    }
+
     private void DrawHubExchangeTab(ImDrawListPtr dl, Vector2 size, float s, float top, float bot, HudState hud)
     {
         _exchangeCatRects.Clear();
@@ -380,25 +518,8 @@ internal sealed partial class SurvivorOverlay
             dl.AddRect(btnMin, btnMax, Tint(Slate75, 220), 2f * s, ImDrawFlags.None, 1f * s);
         }
 
-        string btnLabel = atCap ? "At maximum capacity"
-            : overCap ? $"Exceeds cap (room for {room:N0})"
-            : !affordableQty ? $"Need {totalCost - hud.BankedGold:N0} more gold"
-            : selItem.Kind == ExchangeKind.Material ? $"Exchange {_exchangeQuantity}x {selItem.Name}"
-            : $"Exchange +{totalYield:N0} {(selItem.Kind == ExchangeKind.Rupies ? "Rupies" : "MSP")}";
-        float bh = btnMax.Y - btnMin.Y;
-        float lsz = Font.Lead * s;
-        float keysW = canExchange ? MeasureKeycap("Enter", s) + 4f * s + MeasurePadGlyph("A", s) + 14f * s : 0f;
-        string fitBtn = FitText(_body, lsz, btnLabel, (btnMax.X - btnMin.X) - keysW - 28f * s);
-        float lw = Measure(_body, lsz, fitBtn).X;
-        float startX = (btnMin.X + btnMax.X) * 0.5f - (keysW + lw) * 0.5f;
-        if (canExchange)
-        {
-            float kx = startX;
-            kx += Keycap(dl, new Vector2(kx, btnMin.Y + bh * 0.5f), "Enter", s) + 4f * s;
-            PadGlyph(dl, new Vector2(kx, btnMin.Y + bh * 0.5f), "A", s);
-        }
-        TextBold(dl, _body, lsz, new Vector2(startX + keysW, btnMin.Y + (bh - lsz) * 0.5f - 1f * s),
-            canExchange ? White : InkSoft, fitBtn, s);
+        DrawExchangeConfirmButton(dl, btnMin, btnMax, s, selItem, rarAcc, totalCost, totalYield,
+            hud.BankedGold, room, atCap, overCap, affordableQty, canExchange);
 
         // Status Feedback Line
         var exShop = hud.ExchangeShop;

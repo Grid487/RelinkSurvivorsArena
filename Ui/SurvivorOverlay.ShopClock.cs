@@ -5,6 +5,9 @@ namespace ChaosSurvivors.Ui;
 
 internal sealed partial class SurvivorOverlay
 {
+    // W and S also browse the shops, so a player walking away from one still holds them. They never confirm anything.
+    private const Controls ShopBrowse = Controls.Left | Controls.Right | Controls.Up | Controls.Down;
+
     private bool _wasOwnedNpcShop;
     private Controls _shopExitHeld;
 

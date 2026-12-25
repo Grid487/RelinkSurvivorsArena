@@ -68,8 +68,14 @@ internal sealed unsafe partial class NativeBridge
     private void ObserveVfxDebugPhase(uint phase)
     {
         if (phase == _vfxDebugPhase) return;
-        if (_vfxDebugPhase != 0 && HasVfxDebugWork)
-            RetireAllVfxDebug(0);
+        if (_vfxDebugPhase != 0)
+        {
+            if (HasVfxDebugWork)
+                RetireAllVfxDebug(0, allowBlocking: true);
+            // Flush any deferred releases before crossing into a new stage phase so unready handles never span stages.
+            if (_context == 0 && !_trainingActive)
+                FlushDeferredAssetReleases();
+        }
         _vfxDebugPhase = phase;
     }
 
@@ -100,15 +106,7 @@ internal sealed unsafe partial class NativeBridge
 
         var now = Stopwatch.GetTimestamp();
         uint curPhase = ReadMemory(_symbols.Phase, out uint p) ? p : 0;
-        if (_vfxDebugPhase != 0 && curPhase != _vfxDebugPhase)
-        {
-            RetireAllVfxDebug(0);
-            _vfxDebugPhase = curPhase;
-        }
-        else if (_vfxDebugPhase == 0 && curPhase != 0)
-        {
-            _vfxDebugPhase = curPhase;
-        }
+        ObserveVfxDebugPhase(curPhase);
 
         if (_vfxDebugClearRequested)
         {
@@ -281,11 +279,7 @@ internal sealed unsafe partial class NativeBridge
         return false;
     }
 
-    private void ReleaseAssetHandle(nint asset)
-    {
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
-    }
+    private void ReleaseAssetHandle(nint asset) => ReleaseAssetSafely(asset);
 
     private void TrySpawnVfxDebugInFront(VfxPreviewRequest req, Vector3 playerPos, uint phase, nint anchorAsset)
     {
@@ -389,7 +383,7 @@ internal sealed unsafe partial class NativeBridge
         return new Vector3(0f, 0f, 1f);
     }
 
-    private void RetireAllVfxDebug(nint context)
+    private void RetireAllVfxDebug(nint context, bool allowBlocking = false)
     {
         _ = context;
         var now = Stopwatch.GetTimestamp();
@@ -404,14 +398,14 @@ internal sealed unsafe partial class NativeBridge
         }
         if (_vfxDebugAnchorAsset != 0 && !_vfxDebugActive.Any(e => !ConfirmedEffectDead(e.Handle)))
         {
-            ReleaseAssetHandle(_vfxDebugAnchorAsset);
+            ReleaseAssetSafely(_vfxDebugAnchorAsset, allowBlocking);
             _vfxDebugAnchorAsset = 0;
         }
-        ReleaseRetiredVfxDebugBanks();
+        ReleaseRetiredVfxDebugBanks(allowBlocking);
         UpdateVfxDebugWorkFlag();
     }
 
-    private void ReleaseRetiredVfxDebugBanks()
+    private void ReleaseRetiredVfxDebugBanks(bool allowBlocking = false)
     {
         for (int i = _vfxDebugRetiringBanks.Count - 1; i >= 0; i--)
         {
@@ -420,7 +414,7 @@ internal sealed unsafe partial class NativeBridge
                 continue;
             var asset = bank.Asset;
             bank.Asset = 0;
-            ReleaseAssetHandle(asset);
+            ReleaseAssetSafely(asset, allowBlocking);
             _vfxDebugRetiringBanks.RemoveAt(i);
         }
     }

@@ -3,7 +3,7 @@
   "ModName": "Chaos++ Survivors",
   "ModAuthor": "Grid487",
   "ModVersion": "1.0.0",
-  "ModDescription": "A 30-minute survival quest: growing hordes, a boss every four minutes, auto-cast spells, upgrades and shops. Offline only, for Relink 2.1.1. Needs GBFR Mod Manager and SharedLib Hooks.",
+  "ModDescription": "A 30-minute survival quest, or 15 minutes in Hyper mode: growing hordes, a boss every four minutes, auto-cast spells, upgrades and shops. In town, open its menu from the ESC Main Menu or with F4. Offline only, for Relink 2.1.1. Needs GBFR Mod Manager and SharedLib Hooks.",
   "ModDll": "gbfr.chaos.survivors.dll",
   "CanUnload": false,
   "HasExports": false,

@@ -440,6 +440,14 @@ internal sealed partial class SurvivorOverlay
                 EffectRow(dl, ex0, ex1, y, lh, s, line, maxed: offer.CurrentStars >= RuneCatalog.MaxStars);
                 y += lh;
             }
+            var runeDef = RuneCatalog.Get(offer.Id);
+            if (offer.NextStars < RuneCatalog.MaxStars && runeDef.Lv5CooldownSeconds > 0f && y + lh <= costTop - 130f * s)
+            {
+                LeaderRow(dl, ex0, ex1, y, lh, "Star 5 Bonus",
+                    $"Cooldown {RuneCatalog.CooldownAt(runeDef, RuneCatalog.MaxStars - 1):0.#}s > {runeDef.Lv5CooldownSeconds:0.#}s",
+                    InkSoft, InkGold, s, InkGold);
+                y += lh;
+            }
         }
 
         // Member's 6 equipped Rune slots

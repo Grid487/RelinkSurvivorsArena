@@ -21,7 +21,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 GAME = PROJECT.parents[2]
 RUNTIME = PROJECT / "bin/Release/net9.0"
 MOD = "gbfr.chaos.survivors"
-CANDIDATE = 1
+CANDIDATE = 2
 
 ALLOWED = {
     **{name: RUNTIME / name for name in (

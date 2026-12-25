@@ -369,6 +369,14 @@ internal static unsafe class Program
                 FeversTriggered: 8, ChestsOpened: 27, TripleChests: 5, MegaChests: 3,
                 WagerNetGold: 384, WagerWins: 2, WagerPushes: 0, WagerBusts: 1)
         }, false, combatBg, () => Set("_victoryAnimElapsed", 2.5f));
+        Scene("victory_summary_hyper", Scenes.Combat(early: false) with
+        {
+            Status = "Survived", HyperMode = true,
+            VictorySummary = new RunHighlightSummary(
+                Rank: "S", TotalGold: 13_420, PreviousBestGold: 21_640, IsNewBestGold: false,
+                PeakHit: 12_850_000, BiggestChestGold: 640, MimicsSlain: 2, SupplyVaults: 4,
+                FeversTriggered: 6, ChestsOpened: 20, TripleChests: 3, MegaChests: 1, Hyper: true)
+        }, false, combatBg, () => Set("_victoryAnimElapsed", 2.5f));
         Scene("victory_summary_rank_s", Scenes.Combat(early: false) with
         {
             Status = "Survived",
@@ -534,6 +542,30 @@ internal static unsafe class Program
             Set("_historiathCutInElapsed", 0.95f);
         });
         Set("_historiathCutInElapsed", 99f);
+        // Boss arrival cut-in: every boss's art at rest, then the timeline of one painting, one portrait and the duo.
+        HudState BossArrival(int model, int partner = 0) => Scenes.Combat(early: false) with
+        {
+            Banner = "", BossCutIn = new BossCutInState(model + 1, model, Encounters.BossName(model), partner,
+                partner == 0 ? null : Encounters.BossName(partner), 62, 6, 13),
+        };
+        void BossScene(string name, int model, int partner, float at)
+        {
+            Scene(name, BossArrival(model, partner), false, combatBg, () =>
+            {
+                if (Read("_bossCutIn") is null) return;
+                for (int wait = 0; wait < 200 && !overlay.PreviewBossArtReady(); wait++) Thread.Sleep(10);
+                Set("_bossCutInElapsed", at);
+            });
+        }
+        foreach (int model in Encounters.EarlyBosses.Concat(Encounters.MidBosses).Concat(Encounters.HighBosses).Concat(Encounters.EndgameBosses))
+            BossScene($"boss_cutin_{model:x4}", model, model == 0x8000 ? 0x8100 : 0, 1.4f);
+        foreach (var (at, tag) in new[] { (0.08f, "a_slash"), (0.20f, "b_open"), (0.32f, "c_land"), (3.08f, "d_close"), (3.24f, "e_tail") })
+        {
+            BossScene("boss_cutin_time_painting_" + tag, 0x0502, 0, at);
+            BossScene("boss_cutin_time_portrait_" + tag, 0x8200, 0, at);
+        }
+        BossScene("boss_cutin_no_art", 0x7fff, 0, 1.4f);
+        Set("_bossCutInElapsed", 99f);
         HudState ShopTime(HudState state, float remaining, bool grace = false)
         {
             if (state.ActiveRuneShop is { } rune) return state with { ActiveRuneShop = rune with
@@ -699,6 +731,17 @@ internal static unsafe class Program
             Console.WriteLine($"{(lockedHidesModifiers && lockedShowsMystery && unlockedCardStillShowsStats ? "PASS" : "FAIL")} difficulty locked panel hides modifiers and shows ???");
             if (!(lockedHidesModifiers && lockedShowsMystery && unlockedCardStillShowsStats)) difficultyTextFailures++;
         }
+        foreach (var tier in new[] { QuestDifficulty.Standard, QuestDifficulty.Ultimate })
+        {
+            var hyperPick = Scenes.DifficultySelect(3, 3, tier);
+            Scene($"difficulty_select_hyper_{tier.ToString().ToLowerInvariant()}",
+                hyperPick with { ActiveDifficultySelect = hyperPick.ActiveDifficultySelect! with { HyperSelected = true } }, true, townBg);
+        }
+        foreach (var tier in new[] { QuestDifficulty.Standard, QuestDifficulty.Insanity })
+            Scene($"hud_hyper_{tier.ToString().ToLowerInvariant()}", Scenes.Combat(early: false) with
+            {
+                Banner = "", HyperMode = true, ActiveDifficulty = tier, DurationSeconds = 900, ActiveSeconds = 400, BossIntervalSeconds = 120, MerchantStaySeconds = 20,
+            }, false, combatBg);
         Scene("difficulty_select_ultimate_unlocked", Scenes.DifficultySelect(3, 3, QuestDifficulty.Ultimate), true, townBg);
         Scene("shop", shop, true, townBg, () => { Set("_hubTab", HubTab("LegacyShop")); Set("_selected", 0); });
         Scene("shop_selected", shop with { OfferId = shop.OfferId }, true, townBg, () => { Set("_hubTab", HubTab("LegacyShop")); Set("_selected", 11); });
@@ -1562,6 +1605,25 @@ internal static unsafe class Program
                diffConfirmClick is { Action: HudAction.ConfirmDifficulty, Choice: 1 },
             "Difficulty selector confirms via the Confirm button click");
         Set("_pendingCommand", null!);
+
+        var diffHyperKey = Enum.Parse(controls, "Reroll");
+        Expect(Read("_diffHyper") is false, "Difficulty selector starts on Full Run");
+        sounds.Clear();
+        PollDiff(diffUnlocked, diffHyperKey, new System.Numerics.Vector2(-1, -1));
+        Expect(Read("_diffHyper") is true && sounds.LastOrDefault() == UiCue.Tab, "R/Y switches the selector to Hyper");
+        PollDiff(diffUnlocked, diffConfirm, new System.Numerics.Vector2(-1, -1));
+        Expect(Read("_pendingCommand") is HudCommand { Action: HudAction.ConfirmDifficulty, Hyper: true }, "Confirm carries Hyper");
+        Set("_pendingCommand", null!);
+        PollDiff(diffUnlocked, diffClick, RectCenter((System.Numerics.Vector4)Read("_diffFullRect")!));
+        Expect(Read("_diffHyper") is false && Read("_pendingCommand") is null, "Clicking Full Run switches back without confirming");
+        PollDiff(diffUnlocked, diffClick, RectCenter((System.Numerics.Vector4)Read("_diffHyperRect")!));
+        Expect(Read("_diffHyper") is true && Read("_pendingCommand") is null, "Clicking Hyper switches without confirming");
+        Set("_diffSelected", 3);
+        sounds.Clear();
+        PollDiff(diffUnlocked, diffHyperKey, new System.Numerics.Vector2(-1, -1));
+        Expect(Read("_diffHyper") is true && sounds.LastOrDefault() == UiCue.Refused, "A locked tier refuses the Hyper switch");
+        Set("_diffSelected", 1);
+        Set("_diffHyper", false);
         sounds.Clear();
         PollDiff(diffUnlocked, diffClose, new System.Numerics.Vector2(-1, -1));
         Expect(Read("_pendingCommand") is HudCommand diffCancelCmd &&
@@ -1605,6 +1667,40 @@ internal static unsafe class Program
         finally { targets[0] = savedTarget; }
         Frame(combatBg);
         Expect(overlay.IsAvailable && InputBlock.Blocked, "F4 recovers on the next valid frame");
+
+        // The game may rebuild its device and swap chain on the same window. A second chain beside a live one is ignored;
+        // once the attached chain goes quiet the overlay moves over and draws the same menu there.
+        var beforeSwap = ReadBack("swap-chain-before");
+        var second = stackalloc nint[3];
+        hr = Dx11.D3D11CreateDeviceAndSwapChain(0, 1, 0, 0, 0, 0, 7, &desc, &second[0], &second[1], &fl, &second[2]);
+        if (hr < 0) hr = Dx11.D3D11CreateDeviceAndSwapChain(0, 5, 0, 0, 0, 0, 7, &desc, &second[0], &second[1], &fl, &second[2]);
+        Expect(hr >= 0 && second[0] != 0 && second[0] != sc, "second swap chain created on the same window");
+        if (hr >= 0)
+        {
+            nint firstChain = sc;
+            render.Invoke(overlay, [second[0]]);
+            Expect((nint)Read("_chain")! == firstChain && overlay.IsAvailable, "a second swap chain beside a live one is ignored");
+            Set("_lastChainPresent", System.Diagnostics.Stopwatch.GetTimestamp() - 2 * System.Diagnostics.Stopwatch.Frequency);
+            sc = second[0]; dev = second[1]; ctx = second[2];
+            back = Dx11.SwapChainGetBuffer(sc, 0);
+            for (int i = 0; i < 40; i++) { Frame(combatBg); Thread.Sleep(15); }
+            Expect((nint)Read("_chain")! == sc && overlay.IsAvailable && InputBlock.Blocked, "a replaced swap chain gets the overlay and keeps the menu's input");
+            var afterSwap = ReadBack("swap-chain-after");
+            var backdrop = combatBg ?? Fallback();
+            int drawn = 0, changed = 0;
+            for (int i = 0; i < W * H; i++)
+            {
+                int onBackdrop = 0, onBefore = 0;
+                for (int c = 0; c < 3; c++)
+                {
+                    onBackdrop = Math.Max(onBackdrop, Math.Abs(afterSwap[i * 3 + c] - backdrop[i * 4 + c]));
+                    onBefore = Math.Max(onBefore, Math.Abs(afterSwap[i * 3 + c] - beforeSwap[i * 3 + c]));
+                }
+                if (onBackdrop > 24) drawn++;
+                if (onBefore > 24) changed++;
+            }
+            Expect(drawn > W * H / 5 && changed < W * H / 20, $"the menu is drawn the same on the new swap chain (drawn {100.0 * drawn / (W * H):0.0}%, changed {100.0 * changed / (W * H):0.0}%)");
+        }
         overlay.Dispose();
         Expect(!overlay.IsAvailable && !InputBlock.Blocked && !InputBlock.HasWindowHook, "shutdown with F4 open releases input and detaches WndProc");
 

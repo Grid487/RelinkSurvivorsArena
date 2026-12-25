@@ -68,11 +68,18 @@ internal sealed class Progression
 {
     public const int SpellCount = (int)UpgradeId.Might;
     public const int PassiveCount = (int)UpgradeId.MartialForce + 1 - SpellCount;
-    public const int NormalAttackBonusPerRank = 65;
+    public const int NormalAttackBonusPerRank = 130;
+    public const float SbaDamageBonusPerRank = 200f;
+    public const float SkillDamageBonusPerRank = 55f;
+    public const float SkillCapBonusPerRank = 40f;
+    public const float SummonDamageBonusPerRank = 340f;
     public const int MaxAttackSlots = 6;
     public const int MaxPassiveSlots = 6;
     public const int SpellMaxRank = 5;
     public const int PassiveMaxRank = 5;
+    public const int TranscendPrimalResonanceRank = PassiveMaxRank;
+    public const int TranscendOtherEvolvedAttacks = 2;
+    public const int TranscendBossesDefeated = 4;
     public const int DuplicatorMaxRank = 3;
     public const int GoldBountyBaseGold = 150;
     public const double OverchargeBaseChance = 0.10;
@@ -130,6 +137,7 @@ internal sealed class Progression
     private readonly float[] _metaStats;
     private readonly int[] _ranks = new int[Ids.Length];
     private readonly bool[] _evolved = new bool[SpellCount];
+    private ulong _runEvolvedMask;
     private OfferEntry[] _choices = [];
     private ChestPityState _chestPity;
     private int _chestsOpened;
@@ -254,10 +262,10 @@ internal sealed class Progression
     public float AreaScale => 1f + 0.15f * EffectivePassiveRank(UpgradeId.Area) + Meta(MetaStat.Area) + Substats.AreaBonus;
     public int BonusAmount => EffectivePassiveRank(UpgradeId.Amount) + (int)Meta(MetaStat.Amount);
     public float Luck => 1f + 0.15f * Rank(UpgradeId.Fortune) + (Rolan?.IsEx(UpgradeId.Fortune) == true ? 0.20f : 0f) + Meta(MetaStat.Luck);
-    public float SbaDamageBonus => 150f * EffectivePassiveRank(UpgradeId.Skybound) + Meta(MetaStat.SbaDamage) + Substats.SbaDamageBonus;
-    public float SkillDamageBonus => 25f * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillDamage) + Substats.SkillDamageBonus;
-    public float SkillCapBonus => 20f * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillCap);
-    public float SummonDamageBonus => Math.Min(CritOverflow.MaxSummonBonusPercent, 180f * EffectivePassiveRank(UpgradeId.PrimalResonance) + Meta(MetaStat.SummonDamage) + Substats.SummonDamageBonus);
+    public float SbaDamageBonus => SbaDamageBonusPerRank * EffectivePassiveRank(UpgradeId.Skybound) + Meta(MetaStat.SbaDamage) + Substats.SbaDamageBonus;
+    public float SkillDamageBonus => SkillDamageBonusPerRank * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillDamage) + Substats.SkillDamageBonus;
+    public float SkillCapBonus => SkillCapBonusPerRank * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillCap);
+    public float SummonDamageBonus => Math.Min(CritOverflow.MaxSummonBonusPercent, SummonDamageBonusPerRank * EffectivePassiveRank(UpgradeId.PrimalResonance) + Meta(MetaStat.SummonDamage) + Substats.SummonDamageBonus);
     public float RawMulticastChance => Math.Max(0f, 0.10f * EffectivePassiveRank(UpgradeId.SpellEcho) + Meta(MetaStat.MulticastChance) / 100f);
     public float MulticastChance => Math.Clamp(RawMulticastChance, 0f, 1f);
     public float ThirdEchoChance => Rolan?.IsEx(UpgradeId.SpellEcho) == true && RawMulticastChance > 1f
@@ -266,6 +274,40 @@ internal sealed class Progression
 
     public int Rank(UpgradeId id) => _ranks[(int)id];
     public bool Evolved(UpgradeId id) => (int)id < SpellCount && _evolved[(int)id];
+
+    /// <summary>Bosses defeated in this run (or sandbox); gates Transcendent Blue.</summary>
+    public int BossesDefeated { get; set; }
+
+    /// <summary>Distinct Attack spells evolved at any point this run, including ones later fused into Proto Bahamut.</summary>
+    public int RunEvolutionCount
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < SpellCount; i++)
+                if ((_runEvolvedMask & (1UL << i)) != 0) count++;
+            return count;
+        }
+    }
+
+    public bool CanEvolve(int index)
+    {
+        if (index < 0 || index >= SpellCount || _evolved[index] || _ranks[index] < SpellMaxRank)
+            return false;
+        if (index != (int)UpgradeId.ProtoBahamut)
+            return Rank(Catalysts[index]) >= 1;
+        return Rank(UpgradeId.PrimalResonance) >= TranscendPrimalResonanceRank &&
+               EvolvedAttackCount >= TranscendOtherEvolvedAttacks &&
+               BossesDefeated >= TranscendBossesDefeated;
+    }
+
+    private string TranscendProgressText() =>
+        $"Transcends: Resonance {Math.Min(Rank(UpgradeId.PrimalResonance), TranscendPrimalResonanceRank)}/{TranscendPrimalResonanceRank} · " +
+        $"Evolved {Math.Min(EvolvedAttackCount, TranscendOtherEvolvedAttacks)}/{TranscendOtherEvolvedAttacks} · " +
+        $"Bosses {Math.Min(BossesDefeated, TranscendBossesDefeated)}/{TranscendBossesDefeated}";
+
+    private string TranscendFootnote() =>
+        CanEvolve((int)UpgradeId.ProtoBahamut) ? "Ready to evolve into Transcendent Blue" : TranscendProgressText();
 
     internal void GrantFreePassiveRank(UpgradeId id)
     {
@@ -287,8 +329,8 @@ internal sealed class Progression
         float hasteExOverflowSba = Rolan?.IsEx(UpgradeId.Haste) == true ? Math.Min(5f, cdrOverflowPct) * 2f : 0f;
         float overflowMightFromCdr = cdrOverflowPct * 0.5f / 100f;
 
-        // Summon DMG (hard cap 2000%; overflow converts at 50% efficiency to Might)
-        float rawSummon = 180f * EffectivePassiveRank(UpgradeId.PrimalResonance) + Meta(MetaStat.SummonDamage) + subs.SummonDamageBonus;
+        // Summon DMG (hard cap CritOverflow.MaxSummonBonusPercent; overflow converts at 50% efficiency to Might)
+        float rawSummon = SummonDamageBonusPerRank * EffectivePassiveRank(UpgradeId.PrimalResonance) + Meta(MetaStat.SummonDamage) + subs.SummonDamageBonus;
         float summonBonus = Math.Min(CritOverflow.MaxSummonBonusPercent, rawSummon);
         float overflowMightFromSummon = Math.Max(0f, rawSummon - CritOverflow.MaxSummonBonusPercent) * 0.5f / 100f;
 
@@ -309,9 +351,9 @@ internal sealed class Progression
             RecoveryPerSecond: 0.002f * EffectivePassiveRank(UpgradeId.Vitality) + Meta(MetaStat.Regeneration) + subs.RecoveryPerSecond,
             AbilityCooldownReductionBonus: spellCdrPct,
             SbaGainBonus: spellCdrPct * 3f + hasteExOverflowSba,
-            SbaDamageBonus: 150f * EffectivePassiveRank(UpgradeId.Skybound) + Meta(MetaStat.SbaDamage) + subs.SbaDamageBonus,
-            SkillDamageBonus: 25f * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillDamage) + subs.SkillDamageBonus,
-            SkillCapBonus: 20f * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillCap),
+            SbaDamageBonus: SbaDamageBonusPerRank * EffectivePassiveRank(UpgradeId.Skybound) + Meta(MetaStat.SbaDamage) + subs.SbaDamageBonus,
+            SkillDamageBonus: SkillDamageBonusPerRank * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillDamage) + subs.SkillDamageBonus,
+            SkillCapBonus: SkillCapBonusPerRank * EffectivePassiveRank(UpgradeId.ArcaneArts) + Meta(MetaStat.SkillCap),
             SummonDamageBonus: summonBonus,
             MulticastChanceBonus: MulticastChance * 100f,
             NormalAttackDamageBonus: NormalAttackBonusPerRank * EffectivePassiveRank(UpgradeId.MartialForce) + subs.NormalAttackDamageBonus);
@@ -330,9 +372,11 @@ internal sealed class Progression
             var stats = BuildCurrentSpellStats(id, _ranks[i], evolved);
             string footnote = evolved
                 ? $"Catalyst: {DisplayName(Catalysts[i])}  ·  Evolved"
-                : _ranks[i] >= SpellMaxRank
-                    ? (Rank(Catalysts[i]) >= 1 ? $"Ready to evolve into {Evolutions[i]}" : $"Evolves into {Evolutions[i]} with {DisplayName(Catalysts[i])}")
-                    : $"Catalyst: {DisplayName(Catalysts[i])}  >  {Evolutions[i]}";
+                : id == UpgradeId.ProtoBahamut
+                    ? TranscendFootnote()
+                    : _ranks[i] >= SpellMaxRank
+                        ? (CanEvolve(i) ? $"Ready to evolve into {Evolutions[i]}" : $"Evolves into {Evolutions[i]} with {DisplayName(Catalysts[i])}")
+                        : $"Catalyst: {DisplayName(Catalysts[i])}  >  {Evolutions[i]}";
             string? spellModBadge = null;
             RolanTier? spellModTier = null;
             string? spellModSummary = null;
@@ -598,7 +642,7 @@ internal sealed class Progression
             }
             if (_ranks[i] == 0 && ownedAttacks < MaxAttackSlots && (IsUpgradeUnlocked?.Invoke(id) ?? true)) return true;
             if (_ranks[i] > 0 && _ranks[i] < SpellMaxRank) return true;
-            if (_ranks[i] == SpellMaxRank && !_evolved[i] && Rank(Catalysts[i]) >= 1) return true;
+            if (CanEvolve(i)) return true;
         }
         for (int i = SpellCount; i < Ids.Length; i++)
         {
@@ -634,7 +678,7 @@ internal sealed class Progression
             {
                 eligible[count++] = new OfferEntry(id, IsEvolution: false);
             }
-            else if (!_evolved[i] && Rank(Catalysts[i]) >= 1)
+            else if (CanEvolve(i))
             {
                 eligible[count++] = new OfferEntry(id, IsEvolution: true);
             }
@@ -770,7 +814,10 @@ internal sealed class Progression
         if (selected.IsGoldBounty)
             LastGoldAward = selected.IsOvercharged ? GoldReward(GoldBountyBaseGold) * 125 / 100 : GoldReward(GoldBountyBaseGold);
         else if (selected.IsEvolution)
+        {
             _evolved[(int)selected.Id] = true;
+            _runEvolvedMask |= 1UL << (int)selected.Id;
+        }
         else if (selected.Id == UpgradeId.ProtoBahamut && _ranks[(int)UpgradeId.ProtoBahamut] == 0)
         {
             int fused = 0;
@@ -801,7 +848,9 @@ internal sealed class Progression
         {
             string evoDesc = EvolutionDescription(id);
             var evoStats = BuildSpellStats(id, SpellMaxRank, SpellMaxRank, evolvedBefore: false, evolvedAfter: true);
-            string evoFootnote = $"Catalyst: {DisplayName(Catalysts[index])}  ·  Permanent Evolution";
+            string evoFootnote = id == UpgradeId.ProtoBahamut
+                ? TranscendProgressText()
+                : $"Catalyst: {DisplayName(Catalysts[index])}  ·  Permanent Evolution";
             var evoRung = id == UpgradeId.ProtoBahamut ? CardRung.Transcendent : CardRung.Evolution;
             return new UpgradeCard(Evolutions[index], evoDesc, SpellMaxRank + 1, "Evolution", IsEvolution: true, MaxRank: SpellMaxRank,
                 Stats: evoStats, Footnote: evoFootnote, Rung: evoRung);
@@ -827,6 +876,10 @@ internal sealed class Progression
         if (isUnionUnlock)
         {
             footnote = UnionFodderPreview();
+        }
+        else if (isAttack && id == UpgradeId.ProtoBahamut)
+        {
+            footnote = TranscendFootnote();
         }
         else if (isAttack)
         {
@@ -1026,19 +1079,19 @@ internal sealed class Progression
             ],
             UpgradeId.Skybound =>
             [
-                new("SBA Damage", Pct(beforeRank * 150.0 + Meta(MetaStat.SbaDamage)), Pct(afterRank * 150.0 + Meta(MetaStat.SbaDamage))),
-                new("Skyfall Power", Pct((beforeRank * 150.0 + Meta(MetaStat.SbaDamage)) * 0.05), Pct((afterRank * 150.0 + Meta(MetaStat.SbaDamage)) * 0.05)),
+                new("SBA Damage", Pct(beforeRank * SbaDamageBonusPerRank + Meta(MetaStat.SbaDamage)), Pct(afterRank * SbaDamageBonusPerRank + Meta(MetaStat.SbaDamage))),
+                new("Skyfall Power", Pct((beforeRank * SbaDamageBonusPerRank + Meta(MetaStat.SbaDamage)) * (SpellScheduler.SkyfallSbaSynergyRate * 100.0)), Pct((afterRank * SbaDamageBonusPerRank + Meta(MetaStat.SbaDamage)) * (SpellScheduler.SkyfallSbaSynergyRate * 100.0))),
             ],
             UpgradeId.ArcaneArts =>
             [
-                new("Skill Damage", Pct(beforeRank * 25.0 + Meta(MetaStat.SkillDamage)), Pct(afterRank * 25.0 + Meta(MetaStat.SkillDamage))),
-                new("Skill Damage Cap", Pct(beforeRank * 20.0 + Meta(MetaStat.SkillCap)), Pct(afterRank * 20.0 + Meta(MetaStat.SkillCap))),
-                new("Phantom Flurry", Pct((beforeRank * 25.0 + Meta(MetaStat.SkillDamage)) * 0.25), Pct((afterRank * 25.0 + Meta(MetaStat.SkillDamage)) * 0.25)),
+                new("Skill Damage", Pct(beforeRank * SkillDamageBonusPerRank + Meta(MetaStat.SkillDamage)), Pct(afterRank * SkillDamageBonusPerRank + Meta(MetaStat.SkillDamage))),
+                new("Skill Damage Cap", Pct(beforeRank * SkillCapBonusPerRank + Meta(MetaStat.SkillCap)), Pct(afterRank * SkillCapBonusPerRank + Meta(MetaStat.SkillCap))),
+                new("Phantom Flurry", Pct((beforeRank * SkillDamageBonusPerRank + Meta(MetaStat.SkillDamage)) * (SpellScheduler.PhantomFlurrySkillSynergyRate * 100.0)), Pct((afterRank * SkillDamageBonusPerRank + Meta(MetaStat.SkillDamage)) * (SpellScheduler.PhantomFlurrySkillSynergyRate * 100.0))),
             ],
             UpgradeId.PrimalResonance =>
             [
-                new("Summon Damage", Pct(beforeRank * 180.0 + Meta(MetaStat.SummonDamage)), Pct(afterRank * 180.0 + Meta(MetaStat.SummonDamage))),
-                new("Primal Call / Bahamut", Pct((beforeRank * 180.0 + Meta(MetaStat.SummonDamage)) * 0.25), Pct((afterRank * 180.0 + Meta(MetaStat.SummonDamage)) * 0.25)),
+                new("Summon Damage", Pct(beforeRank * SummonDamageBonusPerRank + Meta(MetaStat.SummonDamage)), Pct(afterRank * SummonDamageBonusPerRank + Meta(MetaStat.SummonDamage))),
+                new("Primal Call / Bahamut", Pct((beforeRank * SummonDamageBonusPerRank + Meta(MetaStat.SummonDamage)) * (SpellScheduler.SummonAttackSynergyRate * 100.0)), Pct((afterRank * SummonDamageBonusPerRank + Meta(MetaStat.SummonDamage)) * (SpellScheduler.SummonAttackSynergyRate * 100.0))),
             ],
             UpgradeId.MartialForce =>
             [
@@ -1080,7 +1133,7 @@ internal sealed class Progression
         UpgradeId.PrismFracture => "Massive glass shards and aftershocks strike foes with +50% crit rate. Luck makes them stronger.",
         UpgradeId.Stormcaller => "Colossal bolts strike over a very wide area, each followed by a heavy thunderclap.",
         UpgradeId.ResonanceRing => "Three fast, wide shockwaves burst out from you.",
-        UpgradeId.ProtoBahamut => "Proto Bahamut's beam starts wider and ends in a colossal burst. Summon damage makes it stronger.",
+        UpgradeId.ProtoBahamut => "Proto Bahamut's beam starts wider and ends in a colossal burst. Requires Primal Resonance Lv.5, 2 other evolved attacks and 4 bosses defeated.",
         _ => string.Empty
     };
 
@@ -1094,14 +1147,14 @@ internal sealed class Progression
         UpgradeId.EarthShatter => "A heavy quake around you freezes foes with Glaciate.",
         UpgradeId.Skyfall => "Light bursts strike the foe with the most HP first. SBA damage makes them stronger.",
         UpgradeId.PhantomFlurry => "Winds slash foes for 2.8s, then collapse. Skill damage makes them stronger.",
-        UpgradeId.PrimalCall => "Dark blasts strike the foe with the most HP first. Summon damage makes them stronger.",
+        UpgradeId.PrimalCall => $"Dark blasts strike the foe with the most HP first. Gains {SpellScheduler.SummonAttackSynergyRate * 10_000.0:0.#}% of your summon damage bonus.",
         UpgradeId.WorldSphere => "The World's spheres hit foes for 4s with Frostbite, then collapse.",
         UpgradeId.GatekeeperSpin => "Spinning slashes sweep around you. Each rank adds a slash and widens the sweep.",
         UpgradeId.EventHorizon => "Black holes pull nearby foes in, then collapse. Magnetism makes them stronger.",
         UpgradeId.PrismFracture => "Glass shards and an aftershock strike foes with +25% crit rate. Luck makes them stronger.",
         UpgradeId.Stormcaller => "Lightning strikes nearby foes. The bolts grow at Lv. 4.",
         UpgradeId.ResonanceRing => "Three waves spread out from you, one after another.",
-        UpgradeId.ProtoBahamut => "Fuses 2 evolved attacks. Proto Bahamut's growing beam ends in a massive burst. Summon damage makes it stronger.",
+        UpgradeId.ProtoBahamut => $"Fuses 2 evolved attacks. Proto Bahamut's growing beam ends in a massive burst. Gains {SpellScheduler.SummonAttackSynergyRate * 10_000.0:0.#}% of your summon damage bonus.",
         UpgradeId.MartialForce => $"The party's normal attacks deal +{NormalAttackBonusPerRank}% damage per rank.",
         UpgradeId.Might => "Raises the party's ATK and damage cap for every hit and spell.",
         UpgradeId.Haste => "Spells and skills come back sooner, and the SBA gauge fills faster.",
@@ -1112,8 +1165,8 @@ internal sealed class Progression
         UpgradeId.Armor => "The party takes less damage and has more HP.",
         UpgradeId.Vitality => "More HP, stronger and more frequent crits, and slow healing.",
         UpgradeId.Skybound => "Skybound Arts deal far more damage. Skyfall gains power.",
-        UpgradeId.ArcaneArts => "Party skills deal more damage with a higher cap. Phantom Flurry gains power.",
-        UpgradeId.PrimalResonance => "Primal summons deal far more damage. Primal Call gains power.",
+        UpgradeId.ArcaneArts => "Party skills deal far more damage with a higher cap. Phantom Flurry gains power.",
+        UpgradeId.PrimalResonance => $"Primal summons deal far more damage. Primal Call and Proto Bahamut gain {SpellScheduler.SummonAttackSynergyRate * 10_000.0:0.#}% of that bonus.",
         UpgradeId.SpellEcho => "Each spell has a chance to cast again for free. World Sphere gains power.",
         _ => string.Empty
     };
@@ -1185,6 +1238,8 @@ internal sealed class Progression
         if (evolved) clamped = SpellMaxRank;
         _ranks[i] = clamped;
         _evolved[i] = evolved && clamped >= SpellMaxRank;
+        if (_evolved[i])
+            _runEvolvedMask |= 1UL << i;
     }
 
     internal void SetPassiveSandbox(UpgradeId id, int rank)

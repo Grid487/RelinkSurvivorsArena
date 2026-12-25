@@ -1,7 +1,8 @@
 namespace ChaosSurvivors;
 
 /// <summary>What each interface sound means. One role, one native event, so a sound never says two
-/// different things. Every name was checked against the game's ui.bnk.</summary>
+/// different things. Every name was checked against the game's ui.bnk; levels and timings are in
+/// research/UI_MOTION_AND_SOUND.md.</summary>
 internal static class UiCue
 {
     // Routine: constant, quiet, instant.

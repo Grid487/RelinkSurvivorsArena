@@ -445,7 +445,7 @@ internal static class Scenes
     public static HudState TownHubWithUpdate(string projectRoot) => TownHub(projectRoot) with
     {
         AvailableUpdateVersion = "1.1.0",
-        AvailableUpdatePage = "https://www.nexusmods.com/granbluefantasyrelink/mods/1",
+        AvailableUpdatePage = "https://www.nexusmods.com/granbluefantasyrelink/mods/932",
     };
 
     public static HudState DifficultySelect(int highestUnlocked, int highestCleared, QuestDifficulty selected, bool enforceUnlocks = true,

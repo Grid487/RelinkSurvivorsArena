@@ -28,7 +28,8 @@ internal sealed partial class SurvivorOverlay
         TabNext = 1 << 16,
         WagerAccept = 1 << 17,
         LockSlot = 1 << 18,
-        Details = 1 << 19
+        Details = 1 << 19,
+        MouseRight = 1 << 20
     }
 
     private static bool _hasXInput = true;
@@ -36,6 +37,7 @@ internal sealed partial class SurvivorOverlay
     private Vector2 _lastMouse = new(-1, -1);
     private int _combatHovered = -1;
     private bool _shopBuyHovered;
+    private OpeningConfirmGuard _openingConfirmGuard;
     private int _wheelAccum;
 
     private int ReadWheelSteps()
@@ -94,6 +96,7 @@ internal sealed partial class SurvivorOverlay
         var treasure = modalActive && !town && !hasNpcShop && !hasWagerModal && !hasWagerCeremony ? hud?.ActiveTreasure : null;
         var hasTreasure = treasure is not null;
         var hasCards = modalActive && !hasNpcShop && !hasTreasure && !hasWagerModal && !hasWagerCeremony && hud is { Cards.Length: > 0 };
+        var allowRightClickClose = town && hasCards && hud!.MetaOpenedFromNativeMenu;
         var hasVictorySummary = modalActive && !town && !hasNpcShop && !hasTreasure && !hasCards && !hasWagerModal && !hasWagerCeremony && hud?.VictorySummary is not null;
         var briefingOpen = !town && !hasNpcShop && !hasTreasure && !hasVictorySummary && !hasWagerModal && !hasWagerCeremony && hud is { BriefingOpen: true };
         // An owned live modal takes the shared reveal clocks back from F7. Invalidate
@@ -108,9 +111,11 @@ internal sealed partial class SurvivorOverlay
         {
             _diffPromptId = diffSelect.PromptId;
             _diffSelected = Math.Clamp((int)diffSelect.SelectedDifficulty, 0, DifficultyCatalog.Count - 1);
+            _diffHyper = diffSelect.HyperSelected;
             _diffHovered = -1;
             _diffConfirmHovered = false;
             _diffCancelHovered = false;
+            _diffFullHovered = _diffHyperHovered = false;
             _lastMouse = ReadMouseInDisplaySpace(displaySize);
             _pendingCommand = null;
             modalTransitioned = true;
@@ -249,12 +254,22 @@ internal sealed partial class SurvivorOverlay
         }
         if (modalTransitioned)
         {
-            _lastControls = ReadControls(town, briefingOpen, hasCards, hasTreasure, hasNpcShop, hasVictorySummary: hasVictorySummary, hasWagerModal: hasWagerModal, hasWagerCeremony: hasWagerCeremony, hasRolanShop: rolanShop is not null);
+            if (town && hasCards)
+            {
+                if (!IsAnimPreviewActive)
+                    _openingConfirmGuard.Arm(ReadOpeningConfirmMask());
+            }
+            else
+            {
+                _openingConfirmGuard.Clear();
+            }
+            _lastControls = ReadControls(town, briefingOpen, hasCards, hasTreasure, hasNpcShop, hasVictorySummary: hasVictorySummary, hasWagerModal: hasWagerModal, hasWagerCeremony: hasWagerCeremony, hasRolanShop: rolanShop is not null, allowRightClickClose: allowRightClickClose);
             return;
         }
 
         if (GetForegroundWindow() != _window)
         {
+            _openingConfirmGuard.Clear();
             _combatHovered = -1;
             _draftRerollHovered = false;
             _shopBuyHovered = false;
@@ -273,6 +288,7 @@ internal sealed partial class SurvivorOverlay
             _diffHovered = -1;
             _diffConfirmHovered = false;
             _diffCancelHovered = false;
+            _diffFullHovered = _diffHyperHovered = false;
             _animDebugHoveredBtn = null;
             _runePartyTabHovered = -1;
             _runeBuyHovered = false;
@@ -302,7 +318,7 @@ internal sealed partial class SurvivorOverlay
             _shopScrollDragging = false;
             _hubScrollDragging = false;
             Array.Clear(_vfxPrevKeys);
-            _lastControls = ReadControls(town, briefingOpen, hasCards, hasTreasure, hasNpcShop, _vfxDebugOpen, hasVictorySummary, hasWagerModal, hasWagerCeremony, _animDebugOpen, rolanShop is not null, _trainingDockOpen);
+            _lastControls = ReadControls(town, briefingOpen, hasCards, hasTreasure, hasNpcShop, _vfxDebugOpen, hasVictorySummary, hasWagerModal, hasWagerCeremony, _animDebugOpen, rolanShop is not null, _trainingDockOpen, allowRightClickClose);
             return;
         }
 
@@ -365,7 +381,7 @@ internal sealed partial class SurvivorOverlay
 
         // Always sample physical held state (including MouseLeft during the reveal) so a held/spammed attack click
         // never produces a false edge press the instant the reveal completes.
-        var held = ReadControls(town, briefingOpen, hasCards, hasTreasure, hasNpcShop, vfxActive || trainingDockActive, hasVictorySummary, hasWagerModal, hasWagerCeremony, animDebugActive, rolanShop is not null, trainingDockActive);
+        var held = ReadControls(town, briefingOpen, hasCards, hasTreasure, hasNpcShop, vfxActive || trainingDockActive, hasVictorySummary, hasWagerModal, hasWagerCeremony, animDebugActive, rolanShop is not null, trainingDockActive, allowRightClickClose);
         var pressed = held & ~_lastControls;
         _lastControls = held;
         var wheelSteps = ReadWheelSteps();
@@ -507,8 +523,18 @@ internal sealed partial class SurvivorOverlay
             return;
         }
 
+        if (!(hasCards && town))
+            _openingConfirmGuard.Clear();
         if (hasCards && town)
         {
+            if (_openingConfirmGuard.IsActive)
+            {
+                int stillHeld = _openingConfirmGuard.Update(ReadOpeningConfirmMask());
+                if ((stillHeld & (OpeningConfirmGuard.Enter | OpeningConfirmGuard.PadA)) != 0)
+                    pressed &= ~Controls.Confirm;
+                if ((stillHeld & OpeningConfirmGuard.MouseLeft) != 0)
+                    pressed &= ~Controls.MouseLeft;
+            }
             PollTownHubInput(hud!, offer, pressed, held, wheelSteps, displaySize);
         }
         else if (briefingOpen)
@@ -612,7 +638,14 @@ internal sealed partial class SurvivorOverlay
             ReleaseTextInputProperty();
             _pendingCommand = new(offer, modalActive ? HudAction.CloseMeta : HudAction.OpenMeta, 0);
         }
-        if (town && modalActive && (pressed & Controls.Close) != 0)
+        bool rightClickClose = OpeningConfirmGuard.ShouldRightClickCloseTownHub(
+            town,
+            hasCards,
+            hud?.MetaOpenedFromNativeMenu == true,
+            (pressed & Controls.MouseRight) != 0,
+            ReadMouseInDisplaySpace(displaySize),
+            displaySize);
+        if (town && modalActive && ((pressed & Controls.Close) != 0 || rightClickClose))
         {
             if (_hubTab == TownHubTab.Exchange && _exchangeSearchFocused)
                 _exchangeSearchFocused = false;
@@ -665,7 +698,7 @@ internal sealed partial class SurvivorOverlay
 
     /// <summary>
     /// Quest difficulty selector input: W/S, Up/Down or D-pad moves the highlighted tier (locked tiers remain
-    /// inspectable), Enter/A or Confirm accepts an unlocked tier, Esc/B or Cancel backs out, and mouse hover/click
+    /// inspectable), R/Y or a click picks Full Run or Hyper, Enter/A or Confirm accepts an unlocked tier, Esc/B or Cancel backs out, and mouse hover/click
     /// drives the tier cards and both action buttons.
     /// </summary>
     private void PollDifficultySelectInput(DifficultySelectState state, Controls pressed, Controls held, Vector2 mouse, Vector2 displaySize)
@@ -684,6 +717,18 @@ internal sealed partial class SurvivorOverlay
             PlaySfx(SfxHover);
         }
 
+        void SetHyper(bool hyper)
+        {
+            if (_diffHyper == hyper) return;
+            _diffHyper = hyper;
+            PlaySfx(SfxTab);
+        }
+        if ((pressed & Controls.Reroll) != 0)
+        {
+            if (IsUnlocked(_diffSelected)) SetHyper(!_diffHyper);
+            else PlaySfx(SfxError);
+        }
+
         int selectedBeforeMouse = _diffSelected;
         bool moved = Vector2.DistanceSquared(mouse, _lastMouse) > 1f;
         bool clicked = (pressed & Controls.MouseLeft) != 0;
@@ -699,7 +744,11 @@ internal sealed partial class SurvivorOverlay
             _diffHovered = hovered;
             bool confirmOver = Inside(_diffConfirmRect, mouse);
             bool cancelOver = Inside(_diffCancelRect, mouse);
-            bool buttonEnter = (confirmOver && !_diffConfirmHovered) || (cancelOver && !_diffCancelHovered);
+            bool fullOver = Inside(_diffFullRect, mouse), hyperOver = Inside(_diffHyperRect, mouse);
+            bool buttonEnter = (confirmOver && !_diffConfirmHovered) || (cancelOver && !_diffCancelHovered)
+                || (fullOver && !_diffFullHovered) || (hyperOver && !_diffHyperHovered);
+            _diffFullHovered = fullOver;
+            _diffHyperHovered = hyperOver;
             _diffConfirmHovered = confirmOver;
             _diffCancelHovered = cancelOver;
             if (hovered >= 0 && hovered != _diffSelected)
@@ -729,7 +778,7 @@ internal sealed partial class SurvivorOverlay
                     if (IsUnlocked(clickedCard))
                     {
                         PlaySfx(SfxDecide);
-                        _pendingCommand = new HudCommand(state.PromptId, HudAction.ConfirmDifficulty, clickedCard);
+                        _pendingCommand = new HudCommand(state.PromptId, HudAction.ConfirmDifficulty, clickedCard, Hyper: _diffHyper);
                     }
                     else
                     {
@@ -744,13 +793,18 @@ internal sealed partial class SurvivorOverlay
                 }
                 return;
             }
+            if (Inside(_diffFullRect, mouse) || Inside(_diffHyperRect, mouse))
+            {
+                SetHyper(Inside(_diffHyperRect, mouse));
+                return;
+            }
             if (Inside(_diffConfirmRect, mouse))
             {
                 _diffConfirmHovered = true;
                 if (IsUnlocked(_diffSelected))
                 {
                     PlaySfx(SfxDecide);
-                    _pendingCommand = new HudCommand(state.PromptId, HudAction.ConfirmDifficulty, _diffSelected);
+                    _pendingCommand = new HudCommand(state.PromptId, HudAction.ConfirmDifficulty, _diffSelected, Hyper: _diffHyper);
                 }
                 else
                 {
@@ -772,7 +826,7 @@ internal sealed partial class SurvivorOverlay
             if (IsUnlocked(_diffSelected))
             {
                 PlaySfx(SfxDecide);
-                _pendingCommand = new HudCommand(state.PromptId, HudAction.ConfirmDifficulty, _diffSelected);
+                _pendingCommand = new HudCommand(state.PromptId, HudAction.ConfirmDifficulty, _diffSelected, Hyper: _diffHyper);
             }
             else
             {
@@ -1833,7 +1887,7 @@ internal sealed partial class SurvivorOverlay
         return -1;
     }
 
-    private static Controls ReadControls(bool town, bool briefingOpen, bool hasCards, bool hasTreasure = false, bool hasRuneShop = false, bool vfxDebugOpen = false, bool hasVictorySummary = false, bool hasWagerModal = false, bool hasWagerCeremony = false, bool animDebugOpen = false, bool hasRolanShop = false, bool trainingDock = false)
+    private static Controls ReadControls(bool town, bool briefingOpen, bool hasCards, bool hasTreasure = false, bool hasRuneShop = false, bool vfxDebugOpen = false, bool hasVictorySummary = false, bool hasWagerModal = false, bool hasWagerCeremony = false, bool animDebugOpen = false, bool hasRolanShop = false, bool trainingDock = false, bool allowRightClickClose = false)
     {
         if (animDebugOpen)
         {
@@ -1929,10 +1983,21 @@ internal sealed partial class SurvivorOverlay
         if (Down(0x73)) result |= Controls.Meta;
         if (Down(0x1b) || (pad & 0x2000) != 0) result |= Controls.Close;
         if (Down(0x01)) result |= Controls.MouseLeft;
+        if (allowRightClickClose && Down(0x02)) result |= Controls.MouseRight;
         return result;
     }
 
     private static bool Down(int key) => (GetAsyncKeyState(key) & 0x8000) != 0;
+
+    private static int ReadOpeningConfirmMask()
+    {
+        int mask = 0;
+        if (Down(0x0d)) mask |= OpeningConfirmGuard.Enter;
+        if (Down(0x20)) mask |= OpeningConfirmGuard.Space;
+        if (Down(0x01)) mask |= OpeningConfirmGuard.MouseLeft;
+        if ((PadButtons() & 0x1000) != 0) mask |= OpeningConfirmGuard.PadA;
+        return mask;
+    }
 
     private static ushort PadButtons() => ReadPadState().Buttons;
 

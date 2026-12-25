@@ -25,6 +25,8 @@ internal sealed class FieldEvents
     private readonly Func<int> _newRequest;
     private readonly Action<string> _log;
     private readonly float _difficultyHpMultiplier;
+    private readonly int _pace;
+    private readonly float _mobHpScale;
 
     private int _vaultBaseKills;
     private int _nextMimicTick;
@@ -40,8 +42,11 @@ internal sealed class FieldEvents
     private int _mimicFailures;
     private int _mimicMisses;
 
-    public FieldEvents(RunRandom rng, Func<int> newRequest, Action<string> log, float difficultyHpMultiplier = 1f)
+    public FieldEvents(RunRandom rng, Func<int> newRequest, Action<string> log, float difficultyHpMultiplier = 1f,
+        int pace = 1, float mobHpScale = 1f)
     {
+        _pace = Math.Max(1, pace);
+        _mobHpScale = mobHpScale;
         _rng = rng;
         _newRequest = newRequest;
         _log = log;
@@ -78,9 +83,9 @@ internal sealed class FieldEvents
 
     public void Reset()
     {
-        NextVaultKills = _rng.Next(VaultMaxKills - VaultMinKills + 1) + VaultMinKills;
+        NextVaultKills = VaultKillRoll();
         _vaultBaseKills = 0;
-        _nextMimicTick = _rng.Next(MimicMaxDelayTicks - MimicMinDelayTicks + 1) + MimicMinDelayTicks;
+        _nextMimicTick = MimicDelayRoll();
         VaultsSpawned = 0;
         MimicsSlain = 0;
         TotalMobKills = 0;
@@ -117,7 +122,7 @@ internal sealed class FieldEvents
         {
             VaultTriggeredThisTick = true;
             _vaultBaseKills = NextVaultKills;
-            NextVaultKills += VaultMinKills + _rng.Next(VaultMaxKills - VaultMinKills + 1);
+            NextVaultKills += VaultKillRoll();
             VaultsSpawned++;
             _log($"supply vault triggered kills={TotalMobKills} vaults={VaultsSpawned}");
         }
@@ -185,7 +190,7 @@ internal sealed class FieldEvents
 
     private void StepPendingMimic(IGameBridge game, int tick)
     {
-        var status = game.Spawn(_pendingMimicId, MimicModelId, _pendingMimicPos, Encounters.MobLevel(tick), _pendingMimicScale, out var key);
+        var status = game.Spawn(_pendingMimicId, MimicModelId, _pendingMimicPos, Encounters.MobLevel(tick * _pace), _pendingMimicScale, out var key);
         if (status == SpawnStatus.Waiting)
         {
             if (tick - _pendingMimicStartTick >= PendingMimicTimeoutTicks)
@@ -258,13 +263,19 @@ internal sealed class FieldEvents
         _pendingMimicPos = candidate;
         _pendingMimicStartTick = tick;
         _pendingMimicScale = Math.Clamp(
-            MimicBaseHealthScale * Encounters.PartyHealthMultiplier(partyCount) * Encounters.CustomHpScaleAt(tick) * _difficultyHpMultiplier,
+            MimicBaseHealthScale * Encounters.PartyHealthMultiplier(partyCount) * Encounters.CustomHpScaleAt(tick * _pace) * _difficultyHpMultiplier * _mobHpScale,
             0.1f,
             75_000f);
     }
 
+    private int VaultKillRoll() =>
+        VaultMinKills / _pace + _rng.Next(VaultMaxKills / _pace - VaultMinKills / _pace + 1);
+
+    private int MimicDelayRoll() =>
+        MimicMinDelayTicks / _pace + _rng.Next(MimicMaxDelayTicks / _pace - MimicMinDelayTicks / _pace + 1);
+
     private void ScheduleNextMimic(int tick) =>
-        _nextMimicTick = tick + MimicMinDelayTicks + _rng.Next(MimicMaxDelayTicks - MimicMinDelayTicks + 1);
+        _nextMimicTick = tick + MimicDelayRoll();
 
     public void Cleanup(IGameBridge game)
     {

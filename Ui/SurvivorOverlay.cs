@@ -66,9 +66,8 @@ internal sealed unsafe partial class SurvivorOverlay(
     private readonly SceneBlur _blur = new();
     private bool _blurReady;
     private float _animTime;
-    private float _townHintAge;
-    private bool _lastTownAvailable;
     private long _lastFrame, _lastVideoSample, _localGpuMemoryMiB;
+    private long _lastChainPresent;
     private volatile bool _ready;
     private bool _faulted;
     private bool _diagnosticsOpen;
@@ -392,6 +391,8 @@ internal sealed unsafe partial class SurvivorOverlay(
             _wasOwnedNpcShop = false;
             _shopExitHeld = Controls.None;
             _lastRolanCutInId = 0;
+            _lastBossCutInId = 0;
+            _bossCutIn = null;
             _treasureId = -1;
             _treasureAnimElapsed = 0f;
             _treasureClaimRect = default;
@@ -417,12 +418,19 @@ internal sealed unsafe partial class SurvivorOverlay(
             _diffHovered = -1;
             _diffConfirmHovered = false;
             _diffCancelHovered = false;
-            _lastTownAvailable = false;
             return;
         }
 
+        // The game replaced its swap chain (the attached one went quiet): move over, or menus would pause the game unseen.
+        var presentedAt = Stopwatch.GetTimestamp();
+        if (_renderer is not null && ShouldReattach(_chain == chain, _window == desc.OutputWindow, Stopwatch.GetElapsedTime(_lastChainPresent, presentedAt).TotalSeconds))
+        {
+            Log.Warn("Survivor HUD: the game's swap chain was replaced; attaching to the new one");
+            ReleaseGraphics();
+        }
         if (_renderer is null) Initialize(chain, desc.OutputWindow, desc.BufferDesc.Height);
         if (_chain != chain) return;
+        _lastChainPresent = presentedAt;
 
         var modalActive = false;
         if (wantModal)
@@ -443,30 +451,36 @@ internal sealed unsafe partial class SurvivorOverlay(
         bool shopClosed = _wasOwnedNpcShop && !(hasNpcShop && modalActive);
         _wasOwnedNpcShop = hasNpcShop && modalActive;
         var closingHeld = (shopClosed || _shopExitHeld != Controls.None)
-            ? ReadControls(false, false, false, hasRuneShop: true, hasRolanShop: true) : Controls.None;
+            ? ReadControls(false, false, false, hasRuneShop: true, hasRolanShop: true) & ~ShopBrowse : Controls.None;
         bool waitForShopRelease = UpdateShopRelease(shopClosed, closingHeld, GetForegroundWindow() == _window);
         if (_window != 0) InputBlock.AttachWindow(_window);
         CursorUnlock.SetFree((modalActive && (hasDifficultySelect || hasNpcShop || hasWagerModal || hasWagerCeremony || hasCards || hasTreasure || briefingOpen || hasVictorySummary)) || vfxOpen || animOpen || trainingDockOpen);
-        // While a Survivors menu, F6 VFX picker, F7 Animation Studio, or F5 Training dock owns the cursor, the game receives no keyboard, mouse-button or pad input.
-        InputBlock.SetMenuOpen(modalActive || vfxOpen || animOpen || trainingDockOpen || waitForShopRelease);
+        // While a Survivors menu, F6 VFX picker, F7 Animation Studio, or F5 Training dock owns input, the game receives no keyboard, mouse-button or pad input
+        // except the movement that carries through a paused menu.
+        bool menuOwnsInput = modalActive || vfxOpen || animOpen || trainingDockOpen;
+        InputBlock.SetMenuOpen(menuOwnsInput || waitForShopRelease, handBack: !menuOwnsInput);
 
         if (!visible && !vfxOpen && !animOpen)
         {
+            // Trickle-upload packed UI atlas sheets to DX11 while idle in town so the first quest frame has zero GPU upload hitch.
+            _ui?.Upload(_device, max: 1);
             _ready = _renderer is not null;
-            PollInput(null, town, modalActive: false, canOpenModal: !otherModOwnsMutex, Vector2.Zero, 0f);
             if (showTrainingHint)
+            {
+                PollInput(null, town, modalActive: false, canOpenModal: !otherModOwnsMutex, Vector2.Zero, 0f);
                 RenderTrainingHint(chain, desc);
-            else if (town && !otherModOwnsMutex)
-                RenderTownHint(chain, desc);
+            }
             else
-                _lastTownAvailable = town;
+            {
+                PollInput(null, town, modalActive: false, canOpenModal: !otherModOwnsMutex, Vector2.Zero, 0f);
+            }
             return;
         }
-        _lastTownAvailable = town;
 
         // In town, only the modal Folca Meta-Upgrade Shop renders (unless F6 VFX picker or F7 Animation Studio is open); skip frame if another mod holds the modal mutex.
         if (town && visible && !modalActive && !vfxOpen && !animOpen)
         {
+            _ui?.Upload(_device, max: 1);
             _ready = _renderer is not null;
             return;
         }
@@ -538,40 +552,8 @@ internal sealed unsafe partial class SurvivorOverlay(
         finally { ImGui.SetCurrentContext(previous); }
     }
 
-    /// <summary>
-    /// For the first seconds after Folca or Seedhollow becomes shop-capable, a small prompt tells the player F4 opens
-    /// the Legacy Shop. Draws nothing once it has faded or while another mod owns the modal overlay.
-    /// </summary>
-    private void RenderTownHint(nint chain, Dx11.DXGI_SWAP_CHAIN_DESC desc)
-    {
-        if (!_lastTownAvailable) _townHintAge = 0f;
-        _lastTownAvailable = true;
-        if (_townHintAge > TownHintSeconds || _renderer is null || _chain != chain) return;
-        var target = BackBufferTarget(chain, desc.SwapEffect);
-        if (target == 0) return;
-        var previous = ImGui.GetCurrentContext();
-        try
-        {
-            ImGui.SetCurrentContext(_imgui);
-            var io = ImGui.GetIO();
-            var size = new Vector2(desc.BufferDesc.Width, desc.BufferDesc.Height);
-            if (size.X <= 0 || size.Y <= 0) return;
-            io.DisplaySize = size;
-            io.DisplayFramebufferScale = Vector2.One;
-            var now = Stopwatch.GetTimestamp();
-            io.DeltaTime = _lastFrame == 0 ? 1f / 60 : Math.Clamp((float)Stopwatch.GetElapsedTime(_lastFrame, now).TotalSeconds, 0.001f, 0.1f);
-            _lastFrame = now;
-            _animTime += io.DeltaTime;
-            _townHintAge += io.DeltaTime;
-            _renderer.SetOpaqueTextures(0, 0);
-            _ui?.Upload(_device);
-            ImGui.NewFrame();
-            try { DrawTownHint(ImGui.GetForegroundDrawList(), size, Math.Clamp(Math.Min(size.X / 1920f, size.Y / 1080f), 0.55f, 2f)); }
-            finally { ImGui.Render(); }
-            _renderer.RenderDrawData(ImGui.GetDrawData(), target);
-        }
-        finally { ImGui.SetCurrentContext(previous); }
-    }
+    internal static bool ShouldReattach(bool sameChain, bool sameWindow, double secondsSinceLastPresent) =>
+        !sameChain && sameWindow && secondsSinceLastPresent > 1.0;
 
     private void Initialize(nint chain, nint window, uint bufferHeight)
     {
@@ -669,6 +651,7 @@ internal sealed unsafe partial class SurvivorOverlay(
         if (_rolanPortrait.Srv != 0) Dx11.Release(_rolanPortrait.Srv);
         _rolanPortrait = default;
         ReleaseHeroPortraits();
+        ReleaseBossArt();
         if (s_ui == _ui) s_ui = null;
         _ui?.Dispose();
         _ui = null;

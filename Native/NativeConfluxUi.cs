@@ -58,9 +58,9 @@ internal sealed unsafe class NativeConfluxUi
         if (!_symbols.ConfluxVerified) return;
         try
         {
-            _rollHook = hooks.CreateHook<RollBuffsFn>(OnRollBuffs, (long)_symbols.RollBuffs).Activate();
-            _populateHook = hooks.CreateHook<PopulateBuffCardFn>(OnPopulateBuffCard, (long)_symbols.PopulateBuffCard).Activate();
-            _confirmHook = hooks.CreateHook<ConfirmBuffFn>(OnConfirmBuff, (long)_symbols.ConfirmBuff).Activate();
+            (_rollHook = hooks.CreateHook<RollBuffsFn>(OnRollBuffs, (long)_symbols.RollBuffs)).Activate();
+            (_populateHook = hooks.CreateHook<PopulateBuffCardFn>(OnPopulateBuffCard, (long)_symbols.PopulateBuffCard)).Activate();
+            (_confirmHook = hooks.CreateHook<ConfirmBuffFn>(OnConfirmBuff, (long)_symbols.ConfirmBuff)).Activate();
             IsAvailable = true;
         }
         catch (Exception e)

@@ -376,7 +376,18 @@ internal static class CodexCatalog
             lines.Add(new("Party Heal", $"{RuneCatalog.HealFractionAt(def, fromStars) * 100f:0.#}% HP", $"{RuneCatalog.HealFractionAt(def, toStars) * 100f:0.#}% HP"));
         if (def.BaseSummonGauge > 0f)
             lines.Add(new("Summon Gauge", $"+{RuneCatalog.SummonGaugeAt(def, fromStars) * 100f:0.#}%", $"+{RuneCatalog.SummonGaugeAt(def, toStars) * 100f:0.#}%"));
-        lines.Add(new("Cooldown", $"{RuneCatalog.CooldownAt(def, fromStars):0.#}s", $"{RuneCatalog.CooldownAt(def, toStars):0.#}s"));
+        float curCd = RuneCatalog.CooldownAt(def, fromStars);
+        float nextCd = RuneCatalog.CooldownAt(def, toStars);
+        if (toStars < RuneCatalog.MaxStars && def.Lv5CooldownSeconds > 0f)
+        {
+            // Keep Current == Next so Stars 1..4 show a neutral row (no fake upgrade arrow) while advertising the 5★ CD cut.
+            string cdLabel = $"{curCd:0.#}s (5★: {def.Lv5CooldownSeconds:0.#}s)";
+            lines.Add(new("Cooldown", cdLabel, cdLabel));
+        }
+        else
+        {
+            lines.Add(new("Cooldown", $"{curCd:0.#}s", $"{nextCd:0.#}s"));
+        }
         if (def.AppliesGlaciate)
             lines.Add(new("Status", "Glaciate for 3s", "Glaciate for 3s"));
         return lines.ToArray();
@@ -439,13 +450,13 @@ internal static class CodexCatalog
                     "Inflicts Glaciate for 3s. Extra strikes add 10% power each instead of a second blast."),
                 UpgradeId.Skyfall => ("LIGHT", "SBA SYNERGY", "BOSS HUNTER",
                     "Its first strike always hits the foe with the most HP. Skybound Surge makes it stronger.",
-                    "Gains 7.5% power for each rank of Skybound Surge."),
+                    $"Gains {Progression.SbaDamageBonusPerRank * SpellScheduler.SkyfallSbaSynergyRate * 100.0:0.#}% power for each rank of Skybound Surge."),
                 UpgradeId.PhantomFlurry => ("WIND", "SKILL SYNERGY", "WIND / TORNADO",
                     "Leaves winds that keep cutting foes, then collapse. Skill damage makes it stronger.",
                     "Base: 6 hits over 2.8s, then a collapse at 1.5 times the damage. Evolved: 9 hits over 4s, then 2 times the damage."),
                 UpgradeId.PrimalCall => ("DARK", "SUMMON SYNERGY", "BOSS HUNTER",
                     "Its first strike always hits the foe with the most HP. Summon damage makes it stronger.",
-                    "Gains a quarter of your summon damage bonus."),
+                    $"Gains {SpellScheduler.SummonAttackSynergyRate * 10_000.0:0.#}% of your summon damage bonus so primal summons lead the way."),
                 UpgradeId.GatekeeperSpin => ("PHYSICAL", "STACKING EXPOSURE", "RADIAL SLASHES",
                     "The spin follows you. Duplicator adds slashes. Evolved cuts make foes take more damage from the whole party.",
                     "It evolves with Martial Force. Exposure from this spell counts toward the shared +120% damage-taken limit."),
@@ -466,7 +477,7 @@ internal static class CodexCatalog
                     "Base waves land at 0.3s, 0.8s and 1.3s; evolved at 0.2s, 0.5s and 0.8s. Extra strikes add 10% power each. It shares the Tempest Reach catalyst with Whirlwind."),
                 UpgradeId.ProtoBahamut => ("ASTRAL", "SUMMON SYNERGY", "GROWING BEAM",
                     "Made by fusing two evolved attacks. The beam grows as it burns, then bursts. Summon damage makes it stronger.",
-                    "Base: 9 hits while the beam grows from 7m to 11m, then a burst at 3 times the damage. Evolved: starts at 9m, burst at 3.5 times the damage. Gains a quarter of your summon damage bonus."),
+                    $"Base: 9 hits while the beam grows from 7m to 11m, then a burst at 3 times the damage. Evolved (Transcendent Blue, needs Primal Resonance Lv.5, 2 other evolved attacks and 4 bosses defeated): starts at 9m, burst at 3.5 times the damage. Gains {SpellScheduler.SummonAttackSynergyRate * 10_000.0:0.#}% of your summon damage bonus so primal summons lead the way."),
                 _ => ("ASTRAL", "SPELL", "SPELL", string.Empty, string.Empty)
             };
             list[i] = new AttackCodexEntry(
@@ -524,15 +535,15 @@ internal static class CodexCatalog
                 UpgradeId.Vitality => ("DEFENSE", "+6% HP · +8% crit rate · +15% crit damage",
                     "More HP and slow healing, plus stronger and more frequent crits.",
                     "Heals 0.2% HP per second per rank. Crit rate past 100% becomes extra damage that ignores the damage cap."),
-                UpgradeId.Skybound => ("SYNERGY", "+150% SBA damage per rank",
+                UpgradeId.Skybound => ("SYNERGY", $"+{Progression.SbaDamageBonusPerRank:0.#}% SBA damage per rank",
                     "Skybound Arts hit far harder, and Skyfall gains power.",
                     "The bonus is added after the damage cap."),
-                UpgradeId.ArcaneArts => ("SYNERGY", "+25% skill damage · +20% skill cap per rank",
-                    "Party skills hit harder, and Phantom Flurry gains power.",
-                    "The skill damage is added after the damage cap. Phantom Flurry gains a quarter of it."),
-                UpgradeId.PrimalResonance => ("SYNERGY", "+180% summon damage per rank",
-                    "Primal summons hit far harder, and Primal Call gains power.",
-                    "The bonus is added after the damage cap and stops at +2,000%. Anything past that becomes ATK at half value."),
+                UpgradeId.ArcaneArts => ("SYNERGY", $"+{Progression.SkillDamageBonusPerRank:0.#}% skill damage · +{Progression.SkillCapBonusPerRank:0.#}% skill cap per rank",
+                    "Party skills hit far harder, and Phantom Flurry gains power.",
+                    $"The skill damage is added after the damage cap. Phantom Flurry gains {SpellScheduler.PhantomFlurrySkillSynergyRate * 10_000.0:0.#}% of it."),
+                UpgradeId.PrimalResonance => ("SYNERGY", $"+{Progression.SummonDamageBonusPerRank:0.#}% summon damage per rank",
+                    "Primal summons hit far harder; Primal Call and Proto Bahamut gain a reduced share.",
+                    $"The bonus is added after the damage cap and stops at +{CritOverflow.MaxSummonBonusPercent:N0}%. Anything past that becomes ATK at half value. Attack skills (Primal Call and Proto Bahamut) gain {SpellScheduler.SummonAttackSynergyRate * 10_000.0:0.#}% of it."),
                 UpgradeId.MartialForce => ("OFFENSE", $"+{Progression.NormalAttackBonusPerRank}% normal attack damage per rank",
                     "Helps melee, ranged and combo finisher hits. Evolves Gatekeeper Spin.",
                     "The bonus is added after the damage cap."),

@@ -21,6 +21,7 @@ internal sealed partial class SurvivorOverlay
         SierokarteCutIn = 6,
         HistoriathCutIn = 7,
         RolanRoll = 8,
+        BossCutIn = 9,
     }
 
     private readonly record struct AnimHitButton(string Id, Vector4 Rect, Action OnClick);
@@ -46,6 +47,7 @@ internal sealed partial class SurvivorOverlay
     private TreasureCeremony? _animPreviewTreasure;
     private HudState? _animPreviewDraft;
     private float _animPreviewCutInElapsed;
+    private int _animPreviewBossIndex;
     private RolanShopState? _animPreviewRoll;
     private RollRevealClock _animPreviewRollClock;
     private float _animPreviewRollAfter;
@@ -299,6 +301,24 @@ internal sealed partial class SurvivorOverlay
         PlaySfx(UiCue.Event);
     }
 
+    /// <summary>Steps through every boss in the pools, so each piece of art can be checked without waiting for a spawn.</summary>
+    private void LaunchBossCutInPreview()
+    {
+        int[][] pools = [Encounters.EarlyBosses, Encounters.MidBosses, Encounters.HighBosses, Encounters.EndgameBosses];
+        int[] models = pools.SelectMany(pool => pool).Distinct().ToArray();
+        int index = _animPreviewBossIndex++ % models.Length;
+        int model = models[index], partner = model == 0x8000 ? 0x8100 : 0;
+        _animPreviewSeq++;
+        _animPreviewKind = AnimPreviewKind.BossCutIn;
+        _animPreviewPaused = false;
+        _animPreviewTitle = $"Boss Arrival: {Encounters.BossName(model)}";
+        _animPreviewCutInElapsed = 0f;
+        StartBossCutIn(new BossCutInState(_animPreviewSeq, model, Encounters.BossName(model), partner,
+            partner == 0 ? null : Encounters.BossName(partner), 300, index % 7 + 1, 7));
+        _bossCutInElapsed = 99f; // the studio clock drives the frame, not the live one
+        PlaySfx(UiCue.BossArrival);
+    }
+
     /// <summary>Shows one Rolan roll on the real shop screen, on the same plan and sounds a paid roll uses.</summary>
     private void LaunchRollPreview(RolanTier grade, int rollsLeft = 0)
     {
@@ -401,6 +421,7 @@ internal sealed partial class SurvivorOverlay
                 break;
             case AnimPreviewKind.SierokarteCutIn:
             case AnimPreviewKind.HistoriathCutIn:
+            case AnimPreviewKind.BossCutIn:
                 _animPreviewCutInElapsed = 0f;
                 PlaySfx(UiCue.Event);
                 break;
@@ -569,6 +590,7 @@ internal sealed partial class SurvivorOverlay
                 }
                 case AnimPreviewKind.SierokarteCutIn:
                 case AnimPreviewKind.HistoriathCutIn:
+                case AnimPreviewKind.BossCutIn:
                 {
                     if (effDt > 0f)
                         _animPreviewCutInElapsed += effDt;
@@ -640,6 +662,9 @@ internal sealed partial class SurvivorOverlay
                     break;
                 case AnimPreviewKind.HistoriathCutIn:
                     DrawHistoriathCutInFrame(dl, size, s, _animPreviewCutInElapsed, 30f);
+                    break;
+                case AnimPreviewKind.BossCutIn when _bossCutIn is { } boss:
+                    DrawBossCutInFrame(dl, size, s, _animPreviewCutInElapsed, boss);
                     break;
             }
             DrawAnimTransportBar(dl, s);
@@ -801,8 +826,10 @@ internal sealed partial class SurvivorOverlay
         // Section 4: Draft & Merchant Cut-Ins
         y = DockSection(dl, ix0, ix1, y, s, "Draft and arrivals");
 
-        DrawAnimBtn(dl, _animDebugButtons, "ad:draft", new Vector2(ix0, y), new Vector2(ix1, y + 30f * s), s, "Draft with an evolution", DockTone.Action, false,
+        DrawAnimBtn(dl, _animDebugButtons, "ad:draft", new Vector2(ix0, y), new Vector2(ix0 + halfW, y + 30f * s), s, "Evolution draft", DockTone.Action, false,
             LaunchDraftPreview);
+        DrawAnimBtn(dl, _animDebugButtons, "ad:boss", new Vector2(ix0 + halfW + gap, y), new Vector2(ix1, y + 30f * s), s, "Next boss arrives", DockTone.Action, false,
+            LaunchBossCutInPreview);
         y += 30f * s + gap;
         DrawAnimBtn(dl, _animDebugButtons, "ad:siero", new Vector2(ix0, y), new Vector2(ix0 + halfW, y + 30f * s), s, "Sierokarte arrives", DockTone.Action, false,
             () => LaunchCutInPreview(historiath: false));

@@ -6,6 +6,8 @@ if (args is ["--attack-bindings", var plugin, var executable])
     return NativeAttackChecks.Verify(plugin, executable);
 if (args is ["--first-launch", var folder, var interfaces])
     return FirstLaunchChecks.Verify(folder, interfaces);
+if (args is ["--stress", var firstSeed, var seedCount])
+    return StressChecks.Long(int.Parse(firstSeed), int.Parse(seedCount));
 
 var checks = new (string Name, Action Run)[]
 {
@@ -47,7 +49,7 @@ var checks = new (string Name, Action Run)[]
     ("Horde corpse replenishment, defensive rebalance, and CDR-to-Skill/SBA (1:3) scaling", HordeCorpseReplenishmentAndCdrSbaScaling),
     ("Seofon & Tweyen duo boss, 1.65x party HP scaling, F4 briefing pause, and uncapped spell ceiling", BatchNineDuoPartyBriefingAndUncap),
     ("Excess crit rate (>100%) uncapped post-cap bonus damage across native math and spells", ExcessCritRateUncappedDamage),
-    ("Skyfall + Skybound Surge (+150%/lv SBA dmg), boss stacking, Abyssal Chain range cast, Gold Bounty & enemy ATK ramp", BatchTenSbaStackingGoldBountyAndRamp),
+    ("Skyfall + Skybound Surge (+200%/lv SBA dmg), boss stacking, Abyssal Chain range cast, Gold Bounty & enemy ATK ramp", BatchTenSbaStackingGoldBountyAndRamp),
     ("Upgrade card reveal animation timing and mouse input lockout", UpgradeCardRevealTimingAndMouseLockout),
     ("Health bar max-HP ratio, Vampire Survivors chest ceremony timeline & lifecycle, and +15% spell cooldowns", BatchElevenHealthBarChestCeremonyAndCooldowns),
     ("Passive summon gauge rate, Conflux all-summons-used refresh gating, and refresh banner", PassiveSummonGaugeAndConfluxRefresh),
@@ -82,6 +84,7 @@ var checks = new (string Name, Action Run)[]
     ("Excitement Phase 3 invariants (Wagers, Anti-LDW, Cursed Wave, Foil Overcharge, Sierokarte Discount/Mystery, Trophies)", ExcitementPhase3Invariants),
     ("Wager ceremony wheel, Victory reveal timing, and RunDirector ceremony lifecycle", WagerCeremonyAndVictoryTimingInvariants),
     ("Sandalphon T2 6 rays, Crux expanding ring, Io T3 Logos Echo, Proto Bahamut union, and Wager altar prop lifecycle", RoundChangesAndProtoBahamutUnion),
+    ("Transcendent Blue requirements, progress footnotes, permanent 4-evolution unlock, and sandbox forcing", TranscendentBlueRequirementsAndUnlock),
     ("Rolan endgame encounter: 1000-seed cadence, Phase 2 gate, slot locking, Keep/Equip, Fortune EX floor, shields, +120% vuln, 13 EX & 10 Spell Mods", RolanEndgameEncounterAndMechanicsInvariants),
     ("Opening wave burst spawns 4 early mobs immediately on first combat tick in standard 300-cap runs", OpeningWaveBurstAfterStaging),
     ("Vampire Survivors unlockables progression, gates, persistence, toasts, and Rolan briefing slot stats", UnlockablesAndRolanBriefingStats),
@@ -91,9 +94,22 @@ var checks = new (string Name, Action Run)[]
     ("Ceremony sounds: chest, victory and wager hits on the picture, once each, one after a skip", CeremonyChecks.Run),
     ("Shared game files: Survivors rows go in once, nothing else changes, damaged files are refused", QuestPackChecks.Run),
     ("F5 Training Sandbox Reset Progress and Max All Progress profile commands", TrainingSandboxMetaProgressCommands),
-    ("QA pass regressions (legacy unlocks, post-reset isolation, BGM pause/finish clear, Rune fallback gate, lock-safe toasts)", QaPassBugFixesAndInvariants),
+    ("QA pass regressions (legacy unlocks, post-reset isolation, BGM finish clear, Rune fallback gate, lock-safe toasts)", QaPassBugFixesAndInvariants),
+    ("Stage music real-time clock across shops/pause/menus, failed-play retry, phase-safe town restore, and shield menu gate", StageMusicClockRetryAndShieldGate),
     ("Update checker manifest parsing, HTTPS-only silent startup checks, and idempotent disposal", UpdateCheckerVersionAndManifestChecks),
-    ("Quest difficulty catalog, profile unlocks, merchant perks, scaling and town prompt flow", DifficultySystemScalingAndUnlockChecks)
+    ("Quest difficulty catalog, profile unlocks, merchant perks, scaling and town prompt flow", DifficultySystemScalingAndUnlockChecks),
+    ("Hyper mode contracts, curve pacing, merchant slots, full 15:00 Survived run and next-run normal restore", HyperModeScheduleContractsAndFullRun),
+    ("Boss cut-in state lifecycle, sounds, old-banner removal and training sandbox publishing", BossCutInStateLifecycleAndSandboxPublishing),
+    ("Transcendent Blue Io Logos Echo timing, burst radius, no extra damage and effect-limit fallback", TranscendentBlueIoExplosionTimingAndLimitFallback),
+    ("Music preview stays alive across idle town frames and stops cleanly on every exit path", MusicPreviewChecks.Run),
+    ("Balance pass: Lv5 Rune CD cuts, shop/passive buffs, summon-attack scale-down and tooltip sync", BalancePassChecks.Run),
+    ("Unlock rebalance: 12 cross-run evolutions, anti-cheese victory gates, migration and Hyper reachability", UnlockRebalanceChecks.Run),
+    ("Exchange button icon/gold copy and UpdateChecker Nexus 932 fallback", ExchangeAndUpdaterChecks.Run),
+    ("Native MenuPauseTop entry (v2.1.1), coexistence, input guards, summon cap and fake overlay removal", EscMenuChecks.Run),
+    ("Opening-spawn freeze prevention: deferred non-blocking releases, demand-driven VFX queue, and Wave-1 pacing", PreloadStutterChecks.Run),
+    ("Held movement carries through level-up, chest and shop menus without a stop", HeldMovementChecks.Run),
+    ("Random play: any command, refusal, pause, defeat or exit never throws, hangs a pause or leaks a run", StressChecks.Run),
+    ("Native source guards: hooks are stored before they go live, a fault clears its horde and loads nothing new", SourceGuardChecks.Run)
 };
 
 int failures = 0;
@@ -894,12 +910,16 @@ static void DistantMobRecyclingAndBossNames()
     Check(enc.Bosses == 1, "Distant boss was erroneously recycled.");
     Check(enc.Recycled >= recycledBeforeBoss, "Recycle counter regressed.");
 
-    // Trigger 04:00 boss spawn via RunDirector and verify boss arrival banner.
+    // Trigger 04:00 boss spawn via RunDirector and verify boss cut-in state.
     using var path = new TestDirectory();
     var bossGame = new FakeBridge { CanDamage = false, HoldBosses = true };
     var director = new RunDirector(path.Path, new SurvivorSettings(300, 12, 1, 55, UseNativeConfluxUi: false), _ => { });
-    var bannerHud = AdvanceUntil(director, bossGame, h => h.BannerKind == 1 && h.Banner.Contains("BOSS APPROACHING"), showUi: false, maxSteps: 2700);
-    Check(!string.IsNullOrWhiteSpace(bannerHud.StatsSummary), "HudState did not publish StatsSummary during combat.");
+    var cutInHud = AdvanceUntil(director, bossGame, h => h.BossCutIn is not null, showUi: false, maxSteps: 2700);
+    Check(cutInHud.BossCutIn is { Slot: 1, SlotCount: 7 } && cutInHud.BossCutIn.Level > 0 &&
+          !string.IsNullOrWhiteSpace(cutInHud.BossCutIn.Name) &&
+          !cutInHud.Banner.Contains("BOSS APPROACHING"),
+        "Boss cut-in state was not published (or old boss banner still emitted).");
+    Check(!string.IsNullOrWhiteSpace(cutInHud.StatsSummary), "HudState did not publish StatsSummary during combat.");
     director.Release(bossGame);
     enc.Cleanup(game);
 }
@@ -1472,7 +1492,7 @@ static void BatchNineDuoPartyBriefingAndUncap()
                 }
                 else if (primaryDuoSpawned)
                 {
-                    Check(!duoEnc.BossSpawnedThisTick, "Duo partner spawn falsely re-triggered BossSpawnedThisTick banner.");
+                    Check(!duoEnc.BossSpawnedThisTick, "Duo partner spawn falsely re-triggered BossSpawnedThisTick cut-in.");
                 }
                 if (primaryDuoSpawned && duoEnc.Bosses == 2)
                 {
@@ -1620,7 +1640,7 @@ static void ExcessCritRateUncappedDamage()
 
 static void BatchTenSbaStackingGoldBountyAndRamp()
 {
-    // 1. Skyfall + Skybound Surge (+150%/lv SBA dmg, max 5 = +750%, evolves into Bahamut's Judgment)
+    // 1. Skyfall + Skybound Surge (+200%/lv SBA dmg, max 5 = +1000%, evolves into Bahamut's Judgment)
     bool testedSbaPair = false;
     for (int seed = 1; seed <= 30 && !testedSbaPair; seed++)
     {
@@ -1634,20 +1654,20 @@ static void BatchTenSbaStackingGoldBountyAndRamp()
         if (prog.Rank(UpgradeId.Skybound) == 5 && prog.Evolved(UpgradeId.Skyfall))
         {
             testedSbaPair = true;
-            Check(MathF.Abs(prog.SbaDamageBonus - 750f) < 0.01f && MathF.Abs(prog.ComputePartyStats().SbaDamageBonus - 750f) < 0.01f,
-                $"Skybound Surge Lv.5 must grant +750% SBA Damage (got {prog.SbaDamageBonus:F1}%).");
+            Check(MathF.Abs(prog.SbaDamageBonus - 1000f) < 0.01f && MathF.Abs(prog.ComputePartyStats().SbaDamageBonus - 1000f) < 0.01f,
+                $"Skybound Surge Lv.5 must grant +1000% SBA Damage (got {prog.SbaDamageBonus:F1}%).");
             Check(prog.AttackSlotSummaries().Any(s => s.Name == "Bahamut's Judgment" && s.Evolved),
                 "Evolved Skyfall did not publish Bahamut's Judgment slot summary.");
         }
     }
     Check(testedSbaPair, "Could not acquire Skybound Surge Lv.5 + Bahamut's Judgment across seeds.");
 
-    // 2. Native post-cap multiplier boosts SBA hits (HitSbaAttackFlag = 0x40000) by +150%/lv and stacks with excess crit.
+    // 2. Native post-cap multiplier boosts SBA hits (HitSbaAttackFlag = 0x40000) by +200%/lv and stacks with excess crit.
     float sbaOnly = CritOverflow.ComputeNativePostCapMultiplier(1.0f, isCrit: 0, critRateFraction: 0.5f, postCapDamage: 2_000_000,
-        hitFlagsHi: 0, attackTypeFlags: CritOverflow.HitSbaAttackFlag, sbaDamageBonusPercent: 750f);
-    Check(MathF.Abs(sbaOnly - 8.5f) < 0.001f, $"Lv.5 Skybound Surge SBA hit must yield 8.5x post-cap (got {sbaOnly}).");
+        hitFlagsHi: 0, attackTypeFlags: CritOverflow.HitSbaAttackFlag, sbaDamageBonusPercent: 1000f);
+    Check(MathF.Abs(sbaOnly - 11.0f) < 0.001f, $"Lv.5 Skybound Surge SBA hit must yield 11.0x post-cap (got {sbaOnly}).");
     float nonSba = CritOverflow.ComputeNativePostCapMultiplier(1.0f, isCrit: 0, critRateFraction: 0.5f, postCapDamage: 2_000_000,
-        hitFlagsHi: 0, attackTypeFlags: 0x10000u, sbaDamageBonusPercent: 750f);
+        hitFlagsHi: 0, attackTypeFlags: 0x10000u, sbaDamageBonusPercent: 1000f);
     Check(nonSba == 1.0f, "Non-SBA skill hit must not receive SBA Damage bonus.");
     float sbaPlusCrit = CritOverflow.ComputeNativePostCapMultiplier(1.0f, isCrit: 1, critRateFraction: 1.5f, postCapDamage: 2_000_000,
         hitFlagsHi: 0, attackTypeFlags: CritOverflow.HitSbaAttackFlag, sbaDamageBonusPercent: 300f);
@@ -2513,7 +2533,7 @@ static void UncappedCritDmgCustomHp5xAndSkyfallBalance()
     }
     Check(sbaProg.Rank(UpgradeId.Skybound) == 5, "Failed to reach Lv.5 Skybound Surge for Skyfall balance check.");
     double synergy = SpellScheduler.SkyfallSbaSynergy(UpgradeId.Skyfall, sbaProg);
-    Check(Math.Abs(synergy - 1.375) < 0.001, $"Expected Lv.5 Skybound Surge Skyfall synergy = 1.375x (+37.5%), got {synergy:F4}x.");
+    Check(Math.Abs(synergy - 1.40) < 0.001, $"Expected Lv.5 Skybound Surge Skyfall synergy = 1.40x (+40%), got {synergy:F4}x.");
     var skyfallEvo = SpellScheduler.PreviewMetrics(UpgradeId.Skyfall, 5, evolved: true, sbaProg);
     var flameEvo = SpellScheduler.PreviewMetrics(UpgradeId.FlamePillar, 5, evolved: true, sbaProg);
     Check(skyfallEvo.DamageCap <= flameEvo.DamageCap * 1.25,
@@ -2596,27 +2616,27 @@ static void SkillAndSummonMetaPassivesAndSpells()
     var prog = new Progression(new RunRandom(31), meta);
     var p0 = prog.ComputePartyStats();
     Check(MathF.Abs(p0.SkillDamageBonus - 30f) < 0.01f && MathF.Abs(p0.SkillCapBonus - 40f) < 0.01f &&
-          MathF.Abs(p0.SummonDamageBonus - 288f) < 0.01f &&
+          MathF.Abs(p0.SummonDamageBonus - 520f) < 0.01f &&
           prog.BonusAmount == 2 &&
           MathF.Abs(p0.ArmorBonus - 6f) < 0.01f &&
           MathF.Abs(p0.MaxHpBonus - 0.08f) < 0.001f &&
-          MathF.Abs(p0.SbaDamageBonus - 60f) < 0.01f &&
+          MathF.Abs(p0.SbaDamageBonus - 165f) < 0.01f &&
           MathF.Abs(p0.MulticastChanceBonus - 15f) < 0.01f,
         $"Meta bonuses mismatch (Skill={p0.SkillDamageBonus}, Summon={p0.SummonDamageBonus}, Amount={prog.BonusAmount}, DEF={p0.ArmorBonus}, SBA={p0.SbaDamageBonus}, Multicast={p0.MulticastChanceBonus}).");
 
-    // Primal Resonance (+180%/rk -> +900% at Lv.5) stacks with Primal Pact (+72%/rk -> +720% at Lv.10); 1620% stays under the 2000% Summon cap.
+    // Primal Resonance (+340%/rk -> +1700% at Lv.5) stacks with Primal Pact (+130%/rk -> +1300% at Lv.10); 3000% stays under the 4000% Summon cap.
     var resonance = new Progression(new RunRandom(32), meta);
     resonance.SetPassiveSandbox(UpgradeId.PrimalResonance, Progression.PassiveMaxRank);
     var resonanceParty = resonance.ComputePartyStats();
     float resonanceBonus = resonanceParty.SummonDamageBonus;
-    Check(MathF.Abs(resonanceBonus - (Progression.PassiveMaxRank * 180f + 288f)) < 0.01f &&
+    Check(MathF.Abs(resonanceBonus - (Progression.PassiveMaxRank * Progression.SummonDamageBonusPerRank + 520f)) < 0.01f &&
           MathF.Abs(CritOverflow.ComputeSummonPostCapMultiplier(1f, resonanceBonus) - (1f + resonanceBonus / 100f)) < 0.001f &&
-          Math.Abs(SpellScheduler.SpellSynergy(UpgradeId.PrimalCall, resonance) - (1.0 + resonanceBonus * 0.0025)) < 0.0001,
+          Math.Abs(SpellScheduler.SpellSynergy(UpgradeId.PrimalCall, resonance) - (1.0 + resonanceBonus * SpellScheduler.SummonAttackSynergyRate)) < 0.0001,
         $"Primal Resonance/Primal Pact retune mismatch (Summon={resonanceBonus}, mult={CritOverflow.ComputeSummonPostCapMultiplier(1f, resonanceBonus)}, synergy={SpellScheduler.SpellSynergy(UpgradeId.PrimalCall, resonance)}).");
     var maxedSummon = new Progression(new RunRandom(33), new MetaProfile(0, new Dictionary<string, int> { [MetaIds.SummonPower] = 10 }));
     maxedSummon.SetPassiveSandbox(UpgradeId.PrimalResonance, Progression.PassiveMaxRank);
-    Check(MathF.Abs(maxedSummon.SummonDamageBonus - 1620f) < 0.01f && maxedSummon.SummonDamageBonus < CritOverflow.MaxSummonBonusPercent,
-        $"Maxed Primal Resonance + Primal Pact must total +1620% under the +2000% cap (got {maxedSummon.SummonDamageBonus}).");
+    Check(MathF.Abs(maxedSummon.SummonDamageBonus - 3000f) < 0.01f && maxedSummon.SummonDamageBonus < CritOverflow.MaxSummonBonusPercent,
+        $"Maxed Primal Resonance + Primal Pact must total +3000% under the +4000% cap (got {maxedSummon.SummonDamageBonus}).");
 
     // 2. Native post-cap Skill DMG (0x10000, non-SBA) and Summon DMG (BehaviorSummonObjectBase ExAttack::vt[21]) math.
     float skillMult = CritOverflow.ComputeNativePostCapMultiplier(
@@ -3329,8 +3349,8 @@ static void GatekeeperSpinAndMartialForce()
         "Exposure must cap, refresh, expire, and avoid overflowing native damage.");
 
     var stats = prog.ComputePartyStats();
-    Check(stats.NormalAttackDamageBonus == 325 && stats.MightBonus == 0 && stats.SkillDamageBonus == 0,
-        "Martial Force should add +325% normal weapon damage at rank five.");
+    Check(stats.NormalAttackDamageBonus == 650 && stats.MightBonus == 0 && stats.SkillDamageBonus == 0,
+        "Martial Force should add +650% normal weapon damage at rank five.");
     Check(CritOverflow.IsNormalWeaponHit(0) && CritOverflow.IsNormalWeaponHit(CritOverflow.HitRangedAttackFlag) &&
           CritOverflow.IsNormalWeaponHit(CritOverflow.HitComboFinisherFlag) &&
           !CritOverflow.IsNormalWeaponHit(CritOverflow.HitChargedAttackFlag) &&
@@ -3338,7 +3358,7 @@ static void GatekeeperSpinAndMartialForce()
           !CritOverflow.IsNormalWeaponHit(CritOverflow.HitLinkAttackFlag) &&
           !CritOverflow.IsNormalWeaponHit(CritOverflow.HitSbaAttackFlag) &&
           !CritOverflow.IsNormalWeaponHit(CritOverflow.HitThrowAttackFlag) &&
-          CritOverflow.ComputeNativePostCapMultiplier(1f, 0, 0f, 1000, normalDamageBonusPercent: stats.NormalAttackDamageBonus) == 4.25f,
+          CritOverflow.ComputeNativePostCapMultiplier(1f, 0, 0f, 1000, normalDamageBonusPercent: stats.NormalAttackDamageBonus) == 7.50f,
         "Martial Force must use the normal post-cap damage channel.");
 }
 
@@ -6152,16 +6172,16 @@ static void ExchangeAndRound8Fixes()
     var fallbackItems = ExchangeCatalog.Load(null);
     Check(fallbackItems.Length >= 5 && fallbackItems[0].Kind == ExchangeKind.Rupies && fallbackItems[1].Kind == ExchangeKind.Msp,
         "ExchangeCatalog fallback failed.");
-    string gameDir = Environment.GetEnvironmentVariable("GBFR_GAME_DIR")
-        ?? Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", ".."));
-    if (!File.Exists(Path.Combine(gameDir, "data.i")))
-        gameDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", ".."));
+    string gameDir = @"g:\SteamLibrary\steamapps\common\Granblue Fantasy Relink";
     if (File.Exists(Path.Combine(gameDir, "data.i")))
     {
         var realItems = ExchangeCatalog.Load(gameDir);
         Check(realItems.Length >= 250, $"Expected >=250 Exchange items from data.i, got {realItems.Length}.");
         Check(realItems.All(x => !string.IsNullOrWhiteSpace(x.Name) && x.GoldCostPerUnit > 0 && x.SpriteName.StartsWith("cmn_icitm_", StringComparison.Ordinal)),
             "ExchangeCatalog loaded invalid item entry from data.i.");
+        var liveVoucher = ExchangeCatalog.ResolveTransmarvelVoucher(realItems);
+        Check(liveVoucher.Code == ExchangeCatalog.TransmarvelVoucherCode && liveVoucher.GoldCostPerUnit == 120,
+            $"Expected live Transmarvel Voucher cost 120G, got {liveVoucher.GoldCostPerUnit}G.");
         // Fallback-price consistency against live catalog
         foreach (var fb in fallbackItems.Where(x => x.Kind == ExchangeKind.Material))
         {
@@ -7633,6 +7653,180 @@ static void WagerCeremonyAndVictoryTimingInvariants()
     }
 }
 
+static void TranscendentBlueRequirementsAndUnlock()
+{
+    const int pbIndex = (int)UpgradeId.ProtoBahamut;
+    UpgradeId[] otherFive =
+    [
+        UpgradeId.Lapide, UpgradeId.Whirlwind, UpgradeId.SwordBarrage, UpgradeId.AbyssalChain, UpgradeId.FlamePillar
+    ];
+
+    Progression MakeReady()
+    {
+        var p = new Progression(new RunRandom(42), default);
+        foreach (var id in otherFive)
+            p.SetSpellSandbox(id, Progression.SpellMaxRank, evolved: true);
+        p.SetSpellSandbox(UpgradeId.ProtoBahamut, Progression.SpellMaxRank, evolved: false);
+        for (int i = Progression.SpellCount; i < Progression.SpellCount + Progression.MaxPassiveSlots; i++)
+            p.SetPassiveSandbox((UpgradeId)i, Progression.MaxRank((UpgradeId)i));
+        p.SetPassiveSandbox(UpgradeId.PrimalResonance, Progression.PassiveMaxRank);
+        p.BossesDefeated = Progression.TranscendBossesDefeated;
+        return p;
+    }
+
+    // All requirements met: offered as Transcendent Blue on CardRung.Transcendent and ready footnote.
+    {
+        var p = MakeReady();
+        Check(p.CanEvolve(pbIndex), "Transcendent Blue should be evolvable when all requirements are met.");
+        string? footnote = p.AttackSlotSummaries().FirstOrDefault(s => s.Name == "Proto Bahamut")?.Footnote;
+        Check(footnote == "Ready to evolve into Transcendent Blue", $"Ready footnote mismatch: '{footnote}'.");
+        Check(p.ForceOfferSandbox(), "ForceOfferSandbox failed for ready Transcendent Blue.");
+        Check(p.Cards.Length == 1 && p.Cards[0].Title == "Transcendent Blue" && p.Cards[0].IsEvolution && p.Cards[0].Rung == CardRung.Transcendent,
+            $"Expected only Transcendent Blue evolution card, got [{string.Join(", ", p.Cards.Select(c => $"{c.Title}:{c.Rung}"))}].");
+        Check(p.Select(0) && p.Evolved(UpgradeId.ProtoBahamut) && p.EvolvedAttackCount == otherFive.Length,
+            "Transcendent Blue evolution failed or consumed the other evolved attacks.");
+    }
+
+    // Primal Resonance below max rank blocks alone.
+    {
+        var p = MakeReady();
+        p.SetPassiveSandbox(UpgradeId.PrimalResonance, Progression.PassiveMaxRank - 1);
+        Check(!p.CanEvolve(pbIndex), "Transcendent Blue must be blocked when Primal Resonance is below Lv.5.");
+        p.ForceOfferSandbox();
+        Check(!p.Cards.Any(c => c.Title == "Transcendent Blue"), "Transcendent Blue card offered while Primal Resonance below Lv.5.");
+    }
+
+    // Fewer than 2 other evolved attacks blocks alone.
+    {
+        var p = MakeReady();
+        p.SetSpellSandbox(UpgradeId.Whirlwind, Progression.SpellMaxRank, evolved: false);
+        p.SetSpellSandbox(UpgradeId.SwordBarrage, Progression.SpellMaxRank, evolved: false);
+        p.SetSpellSandbox(UpgradeId.AbyssalChain, Progression.SpellMaxRank, evolved: false);
+        p.SetSpellSandbox(UpgradeId.FlamePillar, Progression.SpellMaxRank, evolved: false);
+        Check(!p.CanEvolve(pbIndex), "Transcendent Blue must be blocked with only 1 other evolved attack.");
+        p.ForceOfferSandbox();
+        Check(!p.Cards.Any(c => c.Title == "Transcendent Blue"), "Transcendent Blue card offered with fewer than 2 other evolved attacks.");
+    }
+
+    // Fewer than 4 bosses defeated blocks alone.
+    {
+        var p = MakeReady();
+        p.BossesDefeated = Progression.TranscendBossesDefeated - 1;
+        Check(!p.CanEvolve(pbIndex), "Transcendent Blue must be blocked below 4 bosses defeated.");
+        p.ForceOfferSandbox();
+        Check(!p.Cards.Any(c => c.Title == "Transcendent Blue"), "Transcendent Blue card offered below 4 bosses defeated.");
+    }
+
+    // Proto Bahamut below Lv.5 blocks alone.
+    {
+        var p = MakeReady();
+        p.SetSpellSandbox(UpgradeId.ProtoBahamut, Progression.SpellMaxRank - 1, evolved: false);
+        Check(!p.CanEvolve(pbIndex), "Transcendent Blue must be blocked while Proto Bahamut is below Lv.5.");
+    }
+
+    // Partial progress footnote and AttackSlotSummaries "ready to evolve" consistency for all slots.
+    {
+        var p = new Progression(new RunRandom(7), default);
+        p.SetSpellSandbox(UpgradeId.ProtoBahamut, Progression.SpellMaxRank, evolved: false);
+        p.SetPassiveSandbox(UpgradeId.PrimalResonance, 3);
+        p.SetSpellSandbox(UpgradeId.Lapide, Progression.SpellMaxRank, evolved: true);
+        p.BossesDefeated = 2;
+        string? footnote = p.AttackSlotSummaries().First(s => s.Name == "Proto Bahamut").Footnote;
+        Check(footnote == "Transcends: Resonance 3/5 · Evolved 1/2 · Bosses 2/4", $"Partial transcend footnote mismatch: '{footnote}'.");
+        for (int i = 0; i < Progression.SpellCount; i++)
+            Check(!p.CanEvolve(i), "CanEvolve unexpectedly true on partial-progress build.");
+
+        // Non-PB spell ready-to-evolve slot hint matches CanEvolve.
+        p.SetSpellSandbox(UpgradeId.Whirlwind, Progression.SpellMaxRank, evolved: false);
+        for (int i = 0; i < Progression.SpellCount; i++)
+        {
+            var id = (UpgradeId)i;
+            if (p.Rank(id) <= 0) continue;
+            string? fn = p.AttackSlotSummaries().FirstOrDefault(s => s.Name == Progression.GetDisplayName(id) && !s.Evolved)?.Footnote;
+            if (fn is null) continue;
+            Check(fn.StartsWith("Ready to evolve", StringComparison.Ordinal) == p.CanEvolve(i),
+                $"Slot hint '{fn}' disagrees with CanEvolve({id})={p.CanEvolve(i)}.");
+        }
+    }
+
+    // Base Proto Bahamut union (fuse 2 evolved attacks) is unchanged and distinct evolution count survives fusion.
+    {
+        var p = new Progression(new RunRandom(9), default);
+        p.SetSpellSandbox(UpgradeId.Lapide, Progression.SpellMaxRank, evolved: true);
+        p.SetSpellSandbox(UpgradeId.Whirlwind, Progression.SpellMaxRank, evolved: true);
+        Check(p.RunEvolutionCount == 2 && p.EvolvedAttackCount == 2, "Expected 2 distinct run evolutions before fusion.");
+        int unionIdx = -1;
+        for (int attempt = 0; attempt < 30 && unionIdx < 0; attempt++)
+        {
+            Check(p.ForceOfferSandbox(), "Base Proto Bahamut union offer missing with 2 evolved attacks and 0 bosses.");
+            unionIdx = Array.FindIndex(p.Cards, c => c.Title == "Proto Bahamut" && c.Category == "Union");
+        }
+        Check(unionIdx >= 0 && p.Cards[unionIdx].Rung == CardRung.Union, "Base Proto Bahamut Union card missing or wrong rung.");
+        Check(p.Select(unionIdx) && p.Rank(UpgradeId.ProtoBahamut) == 1 && p.EvolvedAttackCount == 0, "Base union fusion failed.");
+        Check(p.RunEvolutionCount == 2, "RunEvolutionCount must still count evolutions that were fused into Proto Bahamut.");
+        p.SetSpellSandbox(UpgradeId.SwordBarrage, Progression.SpellMaxRank, evolved: true);
+        p.SetSpellSandbox(UpgradeId.AbyssalChain, Progression.SpellMaxRank, evolved: true);
+        Check(p.RunEvolutionCount == 4, $"Expected 4 distinct run evolutions, got {p.RunEvolutionCount}.");
+        p.SetSpellSandbox(UpgradeId.SwordBarrage, Progression.SpellMaxRank, evolved: false);
+        p.SetSpellSandbox(UpgradeId.SwordBarrage, Progression.SpellMaxRank, evolved: true);
+        Check(p.RunEvolutionCount == 4, "Re-evolving the same spell must not increase distinct evolution count.");
+    }
+
+    // Permanent unlock definition: target 12 total evolutions across runs, claimed survives profile reloads and stays unlocked.
+    {
+        var def = UnlockCatalog.Find("atk_proto_bahamut");
+        Check(def is not null, "Missing atk_proto_bahamut unlock definition.");
+        var udef = def!;
+        var (twelveCur, twelveTarget) = udef.Measure(new UnlockProgressStats(0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0));
+        Check(udef.ConditionText == "Evolve 12 attack spells in total, across runs." &&
+              udef.Measure(default(UnlockProgressStats)).Item1 == 0 && twelveCur == 12 && twelveTarget == 12 &&
+              udef.Measure(new UnlockProgressStats(0, 0, 0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 0)).Item1 < 12,
+            "atk_proto_bahamut unlock definition does not require 12 total evolutions across runs.");
+        Check(!UnlockCatalog.IsUpgradeUnlocked(UpgradeId.ProtoBahamut, new HashSet<string>(StringComparer.Ordinal), enforce: true),
+            "Proto Bahamut must be locked when progression is enforced and unlock not claimed.");
+
+        using var dir = new TestDirectory();
+        var store = new MetaProfileStore(dir.Path, _ => { });
+        store.TrySaveUnlockProgress(0, 0, 12, 0, 0, 0, 0, 0, 0, newClaimableIds: ["atk_proto_bahamut"]);
+        Check(!store.UnlockedIds.Contains("atk_proto_bahamut") && store.ClaimableIds.Contains("atk_proto_bahamut"),
+            "Unlock progress should record 12-evolution milestone as claimable, not auto-claimed.");
+        Check(store.TryClaimUnlock("atk_proto_bahamut") && store.UnlockedIds.Contains("atk_proto_bahamut"),
+            "Claiming atk_proto_bahamut failed.");
+        store.TrySaveUnlockProgress(0, 0, 0, 0, 0, 1, 0, 0, 0);
+        Check(store.UnlockedIds.Contains("atk_proto_bahamut") &&
+              UnlockCatalog.IsUpgradeUnlocked(UpgradeId.ProtoBahamut, store.UnlockedIds, enforce: true),
+            "Claimed Proto Bahamut unlock was not retained.");
+    }
+
+    // Training sandbox forcing still bypasses transcend requirements (direct SetSpellSandbox and ToggleSpellEvolved).
+    {
+        using var dir = new TestDirectory();
+        var deckPos = new System.Numerics.Vector3(2f, 12.5f, 12f);
+        var game = new FakeBridge
+        {
+            InQuest = false,
+            IsTraining = true,
+            Ready = true,
+            NaturalKills = false,
+            Attack = 8000,
+            PartyCount = 2,
+            PlayerPosition = deckPos,
+            TrainingDummyPosition = deckPos + new System.Numerics.Vector3(4f, 0f, 4f),
+            PartyMembers =
+            [
+                new(0, "Gran", deckPos, 8000, 100_000, 100_000, true),
+            ]
+        };
+        var director = new RunDirector(dir.Path, new SurvivorSettings(1800, 300, 12, 77), _ => { });
+        game.Advance();
+        director.Tick(game, 0.1, null, upgradeUiAvailable: true, trainingCommand: new TrainingCommand(TrainingCommandKind.Enable));
+        HudState h = director.Tick(game, 0.1, null, upgradeUiAvailable: true,
+            trainingCommand: new TrainingCommand(TrainingCommandKind.ToggleSpellEvolved, (int)UpgradeId.ProtoBahamut));
+        Check(h.Sandbox is { Active: true } && h.Sandbox.SpellEvolved[(int)UpgradeId.ProtoBahamut],
+            "Training Sandbox ToggleSpellEvolved must still force Proto Bahamut evolved without transcend requirements.");
+    }
+}
+
 static void RoundChangesAndProtoBahamutUnion()
 {
     var player = Encounters.ArenaCenter;
@@ -7726,16 +7920,17 @@ static void RoundChangesAndProtoBahamutUnion()
     Check(prog.Rank(UpgradeId.ProtoBahamut) == 1 && prog.EvolvedAttackCount == 0 && prog.Rank(UpgradeId.Lapide) == 0 && prog.Rank(UpgradeId.Whirlwind) == 0,
         "Proto Bahamut Union must consume 2 evolved attacks and unlock at Lv.1.");
 
-    // Union evolution card must use CardRung.Transcendent once Proto Bahamut is Lv.5 with Primal Resonance Lv.1.
+    // Union evolution card must use CardRung.Transcendent once all Transcendent Blue requirements are met.
     prog.SetSpellSandbox(UpgradeId.ProtoBahamut, Progression.SpellMaxRank, evolved: false);
-    prog.SetPassiveSandbox(UpgradeId.PrimalResonance, 1);
+    prog.SetPassiveSandbox(UpgradeId.PrimalResonance, Progression.PassiveMaxRank);
+    prog.BossesDefeated = Progression.TranscendBossesDefeated;
     // Lock out the other eligible cards so the offer deterministically includes the Transcendent Blue evolution card.
     prog.SetSpellSandbox(UpgradeId.Lapide, Progression.SpellMaxRank, evolved: true);
     prog.SetSpellSandbox(UpgradeId.SwordBarrage, Progression.SpellMaxRank, evolved: true);
     prog.SetSpellSandbox(UpgradeId.AbyssalChain, Progression.SpellMaxRank, evolved: true);
     prog.SetSpellSandbox(UpgradeId.FlamePillar, Progression.SpellMaxRank, evolved: true);
     prog.SetSpellSandbox(UpgradeId.EarthShatter, Progression.SpellMaxRank, evolved: true);
-    Check(prog.ForceOfferSandbox(), "Proto Bahamut evolution offer should be available at Lv.5 with Primal Resonance Lv.1.");
+    Check(prog.ForceOfferSandbox(), "Proto Bahamut evolution offer should be available at Lv.5 with all transcend requirements met.");
     int txIdx = Array.FindIndex(prog.Cards, c => c.Title == "Transcendent Blue");
     Check(txIdx >= 0 && prog.Cards[txIdx].IsEvolution && prog.Cards[txIdx].Rung == CardRung.Transcendent,
         $"Transcendent Blue evolution card must use CardRung.Transcendent, got [{string.Join(", ", prog.Cards.Select(c => $"{c.Title}:{c.Rung}"))}].");
@@ -7745,7 +7940,7 @@ static void RoundChangesAndProtoBahamutUnion()
     var pbBase = SpellScheduler.PreviewMetrics(UpgradeId.ProtoBahamut, 1, evolved: false, pbFresh);
     var pbLv5 = SpellScheduler.PreviewMetrics(UpgradeId.ProtoBahamut, 5, evolved: false, pbFresh);
     var pbEvo = SpellScheduler.PreviewMetrics(UpgradeId.ProtoBahamut, 5, evolved: true, pbFresh);
-    double pbSynergy = 1.0 + pbFresh.SummonDamageBonus * 0.0025;
+    double pbSynergy = 1.0 + pbFresh.SummonDamageBonus * SpellScheduler.SummonAttackSynergyRate;
     double pbBaseAtkExpected = 13.44 * pbFresh.Might * pbSynergy;
     double pbBaseCapExpected = 3_990_000.0 * pbFresh.DamageCapScale * pbSynergy;
     double pbLv5AtkExpected = 13.44 * (1.0 + 4 * 0.25) * pbFresh.Might * pbSynergy;
@@ -7824,8 +8019,10 @@ static void RolanEndgameEncounterAndMechanicsInvariants()
     // 0. Dynamic Transmarvel Voucher resolution & catalog invariants.
     var resolvedVoucher = ExchangeCatalog.ResolveTransmarvelVoucher(null);
     Check(resolvedVoucher.ItemId == 0x58fc9b99u && resolvedVoucher.Code == "21_0001" &&
-          resolvedVoucher.SpriteName == "cmn_icitm_21_0001" && resolvedVoucher.DefaultMaxStock == 99_999,
-        $"Transmarvel Voucher fallback mismatch (id=0x{resolvedVoucher.ItemId:x}, code={resolvedVoucher.Code}).");
+          resolvedVoucher.SpriteName == "cmn_icitm_21_0001" && resolvedVoucher.DefaultMaxStock == 99_999 &&
+          resolvedVoucher.GoldCostPerUnit == ExchangeCatalog.TransmarvelVoucherGoldCost &&
+          resolvedVoucher.GoldCostPerUnit == 120,
+        $"Transmarvel Voucher fallback mismatch (id=0x{resolvedVoucher.ItemId:x}, code={resolvedVoucher.Code}, cost={resolvedVoucher.GoldCostPerUnit}).");
     Check(RolanCatalog.ExKeystones.Length == 13 && RolanCatalog.Substats.Length == 13 && RolanCatalog.SpellMods.Length == 10,
         $"Rolan catalog counts mismatch (EX={RolanCatalog.ExKeystones.Length}, Sub={RolanCatalog.Substats.Length}, Mod={RolanCatalog.SpellMods.Length}).");
     Check(RolanCatalog.TierWeights.Sum() == 100 &&
@@ -7838,7 +8035,7 @@ static void RolanEndgameEncounterAndMechanicsInvariants()
           RolanCatalog.SubstatRollCost(0) == RolanCatalog.SubstatRollCostNoLocks && RolanCatalog.SubstatRollCost(0) == 10 &&
           RolanCatalog.SubstatRollCost(1) == RolanCatalog.SubstatRollCostOneLock && RolanCatalog.SubstatRollCost(1) == 20 &&
           RolanCatalog.SubstatRollCost(2) == RolanCatalog.SubstatRollCostTwoLocks && RolanCatalog.SubstatRollCost(2) == 40 &&
-          RolanCatalog.MaxExPromotionsPerVisit == 2 && RolanCatalog.MaxRollsPerVisit == 8,
+          RolanCatalog.MaxExPromotionsPerVisit == 1 && RolanCatalog.MaxRollsPerVisit == 8,
         "Rolan tier weights or voucher cost/visit-cap constants mismatch.");
 
     // 1. 1,000-seed zero-collision schedule simulation (15:00 anchor guaranteed, Historiath yields 15:00 once, :30 slots, 0 collisions, 0% zero-Phase-2 runs).
@@ -7910,8 +8107,8 @@ static void RolanEndgameEncounterAndMechanicsInvariants()
     craftProg.SetPassiveSandbox(UpgradeId.Area, 5);
     craftProg.SetSpellSandbox(UpgradeId.Lapide, 5, evolved: true);
 
-    rolan.BeginVisit(craftProg, isAnchorVisit: false);
-    // EX promotions: 30 vouchers each, max 2 per visit
+    rolan.BeginVisit(craftProg, isAnchorVisit: false, maxExPerVisit: 2);
+    // EX promotions: 30 vouchers each; 3rd rejected under an explicit 2-per-visit budget (Standard default is 1)
     Check(rolan.TryPromoteEx(0, craftProg, craftBridge, resolvedVoucher.ItemId, out _, out _) && craftBridge.ItemStock[resolvedVoucher.ItemId] == 470,
         "1st EX promotion must cost 30 vouchers.");
     Check(rolan.TryPromoteEx(1, craftProg, craftBridge, resolvedVoucher.ItemId, out _, out _) && craftBridge.ItemStock[resolvedVoucher.ItemId] == 440,
@@ -8122,7 +8319,7 @@ static void RolanEndgameEncounterAndMechanicsInvariants()
     // Overflow conversion test: stack CDR, Summon, and Armor substats past hard caps -> overflow lifts Might / MaxHp!
     var baseExStats = exProg.ComputePartyStats();
     exRolan.SetSubstatDirect(0, 0, new RolanSubstatRoll(RolanSubstatKind.CooldownReduction, RolanTier.SPlusPlus, 35f));
-    exRolan.SetSubstatDirect(0, 1, new RolanSubstatRoll(RolanSubstatKind.SummonDmg, RolanTier.SPlusPlus, 1500f));
+    exRolan.SetSubstatDirect(0, 1, new RolanSubstatRoll(RolanSubstatKind.SummonDmg, RolanTier.SPlusPlus, 2500f));
     exRolan.SetSubstatDirect(0, 2, new RolanSubstatRoll(RolanSubstatKind.Armor, RolanTier.SPlusPlus, 60f));
     var overStats = exProg.ComputePartyStats();
     Check(overStats.AbilityCooldownReductionBonus == 60f &&
@@ -8131,7 +8328,7 @@ static void RolanEndgameEncounterAndMechanicsInvariants()
           overStats.MightBonus > baseExStats.MightBonus &&
           overStats.MaxHpBonus > baseExStats.MaxHpBonus &&
           overStats.SbaGainBonus > 180f,
-        "Capped-channel overflow (CDR>60%, Summon>2000%, Armor>80) must clamp cleanly and convert overflow to ATK/MaxHP/SBA Gain.");
+        "Capped-channel overflow (CDR>60%, Summon>4000%, Armor>80) must clamp cleanly and convert overflow to ATK/MaxHP/SBA Gain.");
     // Verify individual EX keystones: Might EX post-cap, Haste EX Chrono Pulse, Area EX rim bonus, Amount EX +22% overflow,
     // Magnetism EX Harvest Momentum + 35m vacuum, Skybound EX Astral Resurgence, ArcaneArts EX Conduit, PrimalResonance EX echo,
     // SpellEcho EX +25% echo & 3rd echo, MartialForce EX 8-hit Vanguard Cleave.
@@ -8317,16 +8514,19 @@ static void UnlockablesAndRolanBriefingStats()
     Check(freshHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 0, TotalCount: 24, Enforced: true },
         $"Fresh profile should start with 0/24 unlocks (got {freshHud.Unlocks?.UnlockedCount}/{freshHud.Unlocks?.TotalCount}).");
     var store = new MetaProfileStore(dir.Path, _ => { });
-    store.TryGrant(Guid.NewGuid(), 10_000);
+    store.TryGrant(Guid.NewGuid(), 50_000);
+    store.TrySaveRunMeta(default, 0, 0, victoriesAdded: 2);
     var townHud = Step(director, townBridge, new HudCommand(0, HudAction.OpenMeta, 0));
     int rolanIdx = Array.FindIndex(UnlockCatalog.All, u => u.Id == "enc_rolan");
-    Check(townHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 1, TotalCount: 24, Enforced: true } &&
+    // Winning 2 runs satisfies both enc_rolan (Win 2) and pas_spell_echo (Survive 15:00 or win 1).
+    Check(townHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 2, TotalCount: 24, Enforced: true } &&
           townHud.Unlocks.Entries.Single(e => e.Id == "enc_rolan") is { State: UnlockState.Claimable, Unlocked: false } &&
+          townHud.Unlocks.Entries.Single(e => e.Id == "pas_spell_echo") is { State: UnlockState.Claimable, Unlocked: false } &&
           townHud.UnlockToast is { Kind: UnlockToastKind.Claimable },
-        $"Completing 1 run should make Rolan claimable, not claimed (claimed={townHud.Unlocks?.UnlockedCount}, claimable={townHud.Unlocks?.ClaimableCount}).");
+        $"Winning 2 runs should make Rolan and Spell Echo claimable, not claimed (claimed={townHud.Unlocks?.UnlockedCount}, claimable={townHud.Unlocks?.ClaimableCount}).");
     int skillPowerIdx = Array.FindIndex(MetaCatalog.All, m => m.Id == MetaIds.SkillPower);
     Check(townHud.ShopEntries![skillPowerIdx].Locked && !string.IsNullOrWhiteSpace(townHud.ShopEntries[skillPowerIdx].UnlockCondition),
-        "Advanced Legacy upgrade must be locked before 3 starter ranks.");
+        "Advanced Legacy upgrade must be locked before 30 starter ranks.");
     townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.Select, skillPowerIdx));
     Check(townHud.ShopEntries![skillPowerIdx].Rank == 0 && townHud.ShopMessageKind == 2,
         "Locked Legacy upgrade purchase must be refused.");
@@ -8334,39 +8534,40 @@ static void UnlockablesAndRolanBriefingStats()
     Check(pendingStore.ClaimableIds.Contains("enc_rolan") && !pendingStore.UnlockedIds.Contains("enc_rolan") &&
           !UnlockCatalog.IsEncounterUnlocked(UnlockCatalog.EncounterRolan, pendingStore.UnlockedIds, enforce: true),
         "Claimable Rolan state did not persist across reload or opened its gate early.");
-    for (int i = 0; i < 55; i++) townHud = Step(director, townBridge);
+    for (int i = 0; i < 110; i++) townHud = Step(director, townBridge);
     townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.OpenMeta, 0));
-    Check(townHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 1 } && townHud.UnlockToast is null,
+    Check(townHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 2 } && townHud.UnlockToast is null,
         "A pending claimable must not re-emit its toast on re-evaluation.");
 
     townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.ClaimUnlock, rolanIdx));
     int claimToastId = townHud.UnlockToast?.ToastId ?? 0;
-    Check(townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 } &&
+    Check(townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 } &&
           townHud.Unlocks.Entries.Single(e => e.Id == "enc_rolan") is { State: UnlockState.Claimed, Unlocked: true } &&
           townHud.UnlockToast is UnlockToastView { Kind: UnlockToastKind.Claimed } claimedToast &&
           claimedToast.Title == UnlockCatalog.Find("enc_rolan")!.Title,
         "Claiming Rolan must grant it, update the summary and emit a claimed toast.");
     townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.ClaimUnlock, rolanIdx));
-    Check(townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 } && townHud.UnlockToast?.ToastId == claimToastId,
+    Check(townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 } && townHud.UnlockToast?.ToastId == claimToastId,
         "A repeated claim click must not double-claim or duplicate its toast.");
     for (int i = 0; i < 55; i++) townHud = Step(director, townBridge);
     townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.ClaimUnlock, rolanIdx));
-    Check(townHud.UnlockToast is null && townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 },
+    Check(townHud.UnlockToast is null && townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 },
         "A stale claim click after the toast expires must not emit another toast.");
 
-    for (int r = 0; r < 3; r++)
-        townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.Select, 0)); // buy 3 Might ranks
+    for (int shopIdx = 0; shopIdx < 3; shopIdx++)
+        for (int r = 0; r < 10; r++)
+            townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.Select, shopIdx)); // buy 30 starter ranks (Might/Haste/Area)
     int legAdvancedIdx = Array.FindIndex(UnlockCatalog.All, u => u.Id == "leg_advanced_shop");
-    Check(townHud.ShopEntries![skillPowerIdx].Locked && townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 } &&
+    Check(townHud.ShopEntries![skillPowerIdx].Locked && townHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 2 } &&
           townHud.Unlocks.Entries.Single(e => e.Id == "leg_advanced_shop").State == UnlockState.Claimable &&
           townHud.UnlockToast is { Kind: UnlockToastKind.Claimable },
-        "Buying 3 Legacy ranks must make Advanced Legacy claimable, still locked until claimed, and emit a claimable toast.");
+        "Buying 30 Legacy ranks must make Advanced Legacy claimable, still locked until claimed, and emit a claimable toast.");
     townHud = Step(director, townBridge, new HudCommand(townHud.OfferId, HudAction.ClaimUnlock, legAdvancedIdx));
-    Check(!townHud.ShopEntries![skillPowerIdx].Locked && townHud.Unlocks is { UnlockedCount: 2, ClaimableCount: 0 },
+    Check(!townHud.ShopEntries![skillPowerIdx].Locked && townHud.Unlocks is { UnlockedCount: 2, ClaimableCount: 1 },
         "Claiming Advanced Legacy must apply meta-shop access immediately.");
     var reloaded = new MetaProfileStore(dir.Path, _ => { });
     Check(reloaded.UnlockedIds.Contains("enc_rolan") && reloaded.UnlockedIds.Contains("leg_advanced_shop") &&
-          reloaded.ClaimableIds.Count == 0,
+          reloaded.ClaimableIds.Count == 1 && reloaded.ClaimableIds.Contains("pas_spell_echo"),
         "Claimed unlocks did not persist across reload.");
 
     // 3. Progression & RuneLoadout respect unlock gates when enabled.
@@ -8587,7 +8788,8 @@ static void QaPassBugFixesAndInvariants()
       "completedRuns": ["{{Guid.NewGuid()}}"],
       "totalKills": 1500,
       "totalBossesDefeated": 5,
-      "bestSurvivalSeconds": 900
+      "bestSurvivalSeconds": 900,
+      "totalVictories": 2
     }
     """;
     File.WriteAllText(System.IO.Path.Combine(legacyDir.Path, "survivors.profile.json"), legacyJson);
@@ -8651,7 +8853,7 @@ static void QaPassBugFixesAndInvariants()
         $"Post-reset Town purchase leaked stale run stats (surv={verifiedAfterShop.UnlockStats.BestSurvivalSeconds}, kills={verifiedAfterShop.UnlockStats.BestSingleRunKills}, lv={verifiedAfterShop.UnlockStats.BestLevel}).");
     director.Release(bridge);
 
-    // 4. Stage BGM override clears on Defeat & Victory, and rotation timer pauses while Briefing/Pause is open.
+    // 4. Stage BGM override clears on Defeat & Victory, and rotation clock keeps advancing while Briefing/Pause is open.
     using var bgmDir = new TestDirectory();
     var bgmStore = new MetaProfileStore(bgmDir.Path, _ => { });
     bgmStore.TryToggleStageMusic("proto_bahamut", out _, out _); // 2 tracks: forgotten_sky (177.01s) + proto_bahamut (153.75s)
@@ -8661,12 +8863,16 @@ static void QaPassBugFixesAndInvariants()
         bgmDirector.Tick(bgmBridge, 0.1, null, true);
     Check(!string.IsNullOrEmpty(bgmBridge.LastStageBgmOverride), "Expected initial stage BGM override.");
     string startTrack = bgmBridge.LastStageBgmOverride!;
-    // Open F4 Briefing (paused) and advance 250 seconds of wall time -> track MUST NOT rotate while paused!
+    float startDuration = StageMusicCatalog.All.First(t => t.EventName == startTrack).DurationSeconds;
     bgmDirector.Tick(bgmBridge, 0.1, new HudCommand(0, HudAction.ToggleBriefing, 0), true);
-    for (int i = 0; i < 2500; i++)
+    for (int i = 0; i < (int)((startDuration - 2.5f) * 10f); i++)
         bgmDirector.Tick(bgmBridge, 0.1, null, true);
     Check(bgmBridge.LastStageBgmOverride == startTrack,
-        "Stage BGM rotated while paused in F4 Briefing.");
+        "Stage BGM rotated before current track duration elapsed.");
+    for (int i = 0; i < 60; i++)
+        bgmDirector.Tick(bgmBridge, 0.1, null, true);
+    Check(bgmBridge.LastStageBgmOverride != startTrack,
+        "Stage BGM must keep rotating on real elapsed time while paused in F4 Briefing.");
     // Trigger Defeat while still InQuest -> stage BGM override must clear immediately so defeat music is never redirected.
     bgmBridge.PermanentDefeat = true;
     bgmDirector.Tick(bgmBridge, 0.1, null, true);
@@ -8728,13 +8934,13 @@ static void ClaimableUnlockLifecycle()
     Check(store.UnlockedIds.Count == 0 && store.ClaimableIds.Count == 0, "Fresh profile must start with no claimed or claimable unlocks.");
     Check(!store.TryClaimUnlock("atk_skyfall", out bool lockedAlready) && !lockedAlready,
         "A locked unlock must not be claimable.");
-    var metStats = new UnlockProgressStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0);
+    var metStats = new UnlockProgressStats(0, 0, 0, 0, 0, 0, 0, 0, 0, 18, 0, 0, 0);
     var lockedSummary = UnlockCatalog.BuildSummary(metStats, store.UnlockedIds, store.ClaimableIds, enforced: true);
     Check(lockedSummary is { UnlockedCount: 0, ClaimableCount: 0 } &&
           lockedSummary.Entries.Single(e => e.Id == "atk_skyfall").State == UnlockState.Locked &&
           !UnlockCatalog.IsUpgradeUnlocked(UpgradeId.Skyfall, store.UnlockedIds, enforce: true),
         "A met condition without a recorded claimable must stay Locked and gated.");
-    Check(store.TrySaveUnlockProgress(0, 0, 0, 0, 0, 10, 0, 0, 0, newClaimableIds: ["atk_skyfall"]),
+    Check(store.TrySaveUnlockProgress(0, 0, 0, 0, 0, 18, 0, 0, 0, newClaimableIds: ["atk_skyfall"]),
         "Recording a claimable unlock failed.");
     store = new MetaProfileStore(dir.Path, _ => { });
     Check(store.ClaimableIds.Contains("atk_skyfall") && !store.UnlockedIds.Contains("atk_skyfall"),
@@ -8747,7 +8953,7 @@ static void ClaimableUnlockLifecycle()
           UnlockCatalog.StateOf("atk_skyfall", store.UnlockedIds, store.ClaimableIds, enforced: true) == UnlockState.Claimable &&
           !UnlockCatalog.IsUpgradeUnlocked(UpgradeId.Skyfall, store.UnlockedIds, enforce: true),
         "Claimable summary state, badge count or gating disagree.");
-    var reemitStats = store.UnlockStats with { TotalKills = 250 };
+    var reemitStats = store.UnlockStats with { TotalKills = 3_500 };
     var reemit = UnlockCatalog.EvaluateNewlyUnlocked(reemitStats, store.UnlockedIds, store.ClaimableIds);
     Check(reemit.Any(u => u.Id == "atk_phantom_flurry") && reemit.All(u => u.Id != "atk_skyfall"),
         "EvaluateNewlyUnlocked must skip pending claimables and still report newly met conditions.");
@@ -8829,7 +9035,8 @@ static void ClaimableUnlockLifecycle()
       "completedRuns": ["{{Guid.NewGuid()}}"],
       "totalKills": 1500,
       "totalBossesDefeated": 5,
-      "bestSurvivalSeconds": 900
+      "bestSurvivalSeconds": 900,
+      "totalVictories": 2
     }
     """);
     var legacyStore = new MetaProfileStore(legacyDir.Path, _ => { });
@@ -8845,6 +9052,7 @@ static void ClaimableUnlockLifecycle()
     using var disabledDir = new TestDirectory();
     var disabledSeed = new MetaProfileStore(disabledDir.Path, _ => { });
     Check(disabledSeed.TryGrant(Guid.NewGuid(), 500), "Disabled-progression seed failed.");
+    Check(disabledSeed.TrySaveRunMeta(default, 0, 0, victoriesAdded: 2), "Disabled-progression victory seed failed.");
     var disabledBridge = new FakeBridge { InQuest = false, InTown = true };
     var disabledDirector = new RunDirector(disabledDir.Path, new SurvivorSettings(1800, 300, 12, 8, EnforceUnlocks: false), _ => { });
     var disabledHud = Step(disabledDirector, disabledBridge, new HudCommand(0, HudAction.OpenMeta, 0));
@@ -8861,46 +9069,49 @@ static void ClaimableUnlockLifecycle()
     using var runDir = new TestDirectory();
     var runSeed = new MetaProfileStore(runDir.Path, _ => { });
     Check(runSeed.TryGrant(Guid.NewGuid(), 500), "RunDirector claim seed failed.");
+    Check(runSeed.TrySaveRunMeta(default, 0, 0, victoriesAdded: 2), "RunDirector victory seed failed.");
     var runBridge = new FakeBridge { InQuest = false, InTown = true };
     var runDirector = new RunDirector(runDir.Path, new SurvivorSettings(1800, 300, 12, 9, EnforceUnlocks: true), _ => { });
     var runHud = Step(runDirector, runBridge, new HudCommand(0, HudAction.OpenMeta, 0));
     int rolanIndex = Array.FindIndex(UnlockCatalog.All, u => u.Id == "enc_rolan");
-    Check(runHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 1 } &&
+    // Winning 2 runs satisfies both enc_rolan (Win 2) and pas_spell_echo (Survive 15:00 or win 1).
+    Check(runHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 2 } &&
           runHud.UnlockToast is UnlockToastView { Kind: UnlockToastKind.Claimable },
-        "A completed run must make Rolan claimable with a claimable toast.");
+        "Winning 2 runs must make Rolan and Spell Echo claimable with a claimable toast.");
     var midReload = new MetaProfileStore(runDir.Path, _ => { });
     Check(midReload.ClaimableIds.Contains("enc_rolan") && !midReload.UnlockedIds.Contains("enc_rolan") &&
           !UnlockCatalog.IsEncounterUnlocked(UnlockCatalog.EncounterRolan, midReload.UnlockedIds, enforce: true),
         "Claimable Rolan state must persist across reload and stay gated.");
-    for (int i = 0; i < 55; i++) runHud = Step(runDirector, runBridge);
+    for (int i = 0; i < 110; i++) runHud = Step(runDirector, runBridge);
     runHud = Step(runDirector, runBridge, new HudCommand(runHud.OfferId, HudAction.OpenMeta, 0));
-    Check(runHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 1 } && runHud.UnlockToast is null,
+    Check(runHud.Unlocks is { UnlockedCount: 0, ClaimableCount: 2 } && runHud.UnlockToast is null,
         "Re-opening the hub must not re-emit a pending claimable toast.");
     runHud = Step(runDirector, runBridge, new HudCommand(runHud.OfferId, HudAction.ClaimUnlock, rolanIndex));
     int claimedToastId = runHud.UnlockToast?.ToastId ?? 0;
-    Check(runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 } &&
+    Check(runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 } &&
           runHud.UnlockToast is UnlockToastView { Kind: UnlockToastKind.Claimed },
         "Claiming Rolan must grant it, update counts and emit a claimed toast.");
     var afterClaimReload = new MetaProfileStore(runDir.Path, _ => { });
-    Check(afterClaimReload.UnlockedIds.Contains("enc_rolan") && afterClaimReload.ClaimableIds.Count == 0 &&
+    Check(afterClaimReload.UnlockedIds.Contains("enc_rolan") &&
+          afterClaimReload.ClaimableIds.Count == 1 && afterClaimReload.ClaimableIds.Contains("pas_spell_echo") &&
           UnlockCatalog.IsEncounterUnlocked(UnlockCatalog.EncounterRolan, afterClaimReload.UnlockedIds, enforce: true),
         "Claimed Rolan did not persist or apply its encounter gate.");
     runHud = Step(runDirector, runBridge, new HudCommand(runHud.OfferId, HudAction.ClaimUnlock, rolanIndex));
-    Check(runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 } && runHud.UnlockToast?.ToastId == claimedToastId,
+    Check(runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 } && runHud.UnlockToast?.ToastId == claimedToastId,
         "A repeated claim click must not double-claim or duplicate the claimed toast.");
     for (int i = 0; i < 55; i++) runHud = Step(runDirector, runBridge);
     runHud = Step(runDirector, runBridge, new HudCommand(runHud.OfferId, HudAction.ClaimUnlock, rolanIndex));
-    Check(runHud.UnlockToast is null && runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 },
+    Check(runHud.UnlockToast is null && runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 },
         "A stale claim click after expiry must not emit another toast.");
     runHud = Step(runDirector, runBridge, new HudCommand(runHud.OfferId, HudAction.ClaimUnlock, 0));
-    Check(runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 0 } && runHud.UnlockToast is null,
+    Check(runHud.Unlocks is { UnlockedCount: 1, ClaimableCount: 1 } && runHud.UnlockToast is null,
         "Claiming a locked challenge must be refused.");
     runDirector.Release(runBridge);
 }
 
 static void UpdateCheckerVersionAndManifestChecks()
 {
-    const string expectedManifestUrl = "https://gist.githubusercontent.com/Grid487/chaos-survivors-version/raw/version.json";
+    const string expectedManifestUrl = "https://gist.githubusercontent.com/Grid487/b45186277b3578cab36b462e3fc78d07/raw/version.json";
     Check(UpdateChecker.DefaultManifestUrl == expectedManifestUrl,
         $"UpdateChecker default manifest URL mismatch: {UpdateChecker.DefaultManifestUrl}");
 
@@ -8990,6 +9201,174 @@ static void UpdateCheckerVersionAndManifestChecks()
     Check(disposable.AvailableUpdateVersion is null, "Disposed update checker must not start a check.");
 }
 
+static void StageMusicClockRetryAndShieldGate()
+{
+    // 1. Playlist: 0.1s clamp removed, 5s per-frame bound applied, failed tryPlay holds candidate without skipping.
+    var rng = new RunRandom(77);
+    var pl = new StageMusicPlaylist();
+    var cur = pl.BeginRun(["forgotten_sky", "proto_bahamut"], rng);
+    var plRng = new RunRandom(78);
+    Check(pl.Advance(100.0, plRng, _ => true, out _ ) == false &&
+          Math.Abs(pl.ElapsedSeconds - 5.0) < 1e-9,
+        $"Single Advance(100) must clamp step to 5s, got {pl.ElapsedSeconds}.");
+    var offered = new List<string>();
+    for (int i = 0; i < 200 && offered.Count < 3; i++)
+    {
+        pl.Advance(5.0, plRng, track =>
+        {
+            offered.Add(track.Id);
+            return false;
+        }, out var failedNext);
+        Check(failedNext is null && pl.Current.Id == cur.Id, "Failed play must not change Current or emit nextTrack.");
+    }
+    Check(offered.Count >= 3 && offered.Distinct().Count() == 1 && offered[0] != cur.Id,
+        $"Pending next track must be retried without re-popping bag, saw [{string.Join(", ", offered)}].");
+    Check(pl.Advance(0.1, plRng, _ => true, out var committed) && committed is { } okNext &&
+          okNext.Id == offered[0] && pl.Current.Id == okNext.Id && pl.ElapsedSeconds == 0,
+        "Successful retry after failures must commit the exact pending track.");
+
+    // 2. Town BGM restore selection: same-town capture (incl. Seedhollow sub-phases), cross-town fallback, non-town null.
+    Check(TrainingGate.SelectTownBgmRestore(0xc00, 0xc00, "BGM_St_FolcaNight") == "BGM_St_FolcaNight",
+        "Folca restore must reuse BGM captured in Folca.");
+    Check(TrainingGate.SelectTownBgmRestore(0xd02, 0xd00, "BGM_St_YellowTownCustom") == "BGM_St_YellowTownCustom",
+        "Seedhollow sub-phase change must keep the BGM captured elsewhere in Seedhollow.");
+    Check(TrainingGate.SelectTownBgmRestore(0xd00, 0xc00, "BGM_St_FolcaCustom") == "BGM_St_YellowTown1",
+        "Folca capture must not be restored in Seedhollow; expected per-town Seedhollow fallback.");
+    Check(TrainingGate.SelectTownBgmRestore(0xc00, 0xd00, "BGM_St_YellowTownCustom") == "BGM_St_RedTown1",
+        "Seedhollow capture must not be restored in Folca; expected per-town Folca fallback.");
+    Check(TrainingGate.SelectTownBgmRestore(0xd01, 0, null) == "BGM_St_YellowTown1" &&
+          TrainingGate.SelectTownBgmRestore(0xc00, 0, null) == "BGM_St_RedTown1",
+        "Missing capture must use the per-town fallback.");
+    Check(TrainingGate.SelectTownBgmRestore(0x701, 0x701, "BGM_St_Arena") is null &&
+          TrainingGate.SelectTownBgmRestore(0xe90, 0xd00, "BGM_St_YellowTown1") is null,
+        "Never restore town BGM in quest or training phases.");
+
+    // 3. Preview flag cleared on every exit from town: entering training and Release (restores only while in town).
+    using var prevDir = new TestDirectory();
+    var prevStore = new MetaProfileStore(prevDir.Path, _ => { });
+    prevStore.TryToggleStageMusic("proto_bahamut", out _, out _);
+    int protoIdx = StageMusicCatalog.IndexOf("proto_bahamut");
+    var prevBridge = new FakeBridge { InQuest = false, Ready = false, InTown = true };
+    var prevDirector = new RunDirector(prevDir.Path, new SurvivorSettings(1800, 12, 1, 31, EnforceUnlocks: false), _ => { });
+    var pHud = Step(prevDirector, prevBridge, new HudCommand(0, HudAction.OpenMeta, 0));
+    pHud = Step(prevDirector, prevBridge, new HudCommand(pHud.OfferId, HudAction.PreviewStageMusic, protoIdx));
+    Check(pHud.StageMusic is { PreviewingId: "proto_bahamut" }, "Town preview failed to start.");
+    prevBridge.IsTraining = true;
+    prevDirector.Tick(prevBridge, 0.1, null, true, new TrainingCommand(TrainingCommandKind.Enable));
+    prevBridge.IsTraining = false;
+    pHud = Step(prevDirector, prevBridge, new HudCommand(0, HudAction.OpenMeta, 0));
+    Check(pHud.StageMusic is { PreviewingId: null }, "Entering training must clear _musicPreviewingId.");
+    Check(prevBridge.TownBgmRestores == 0, "Entering training must not restore town BGM into training.");
+
+    pHud = Step(prevDirector, prevBridge, new HudCommand(pHud.OfferId, HudAction.PreviewStageMusic, protoIdx));
+    Check(pHud.StageMusic is { PreviewingId: "proto_bahamut" }, "Second town preview failed to start.");
+    int restoresBefore = prevBridge.TownBgmRestores;
+    prevDirector.Release(prevBridge);
+    Check(prevBridge.TownBgmRestores == restoresBefore + 1, "Release while in town must restore town music when previewing.");
+    pHud = Step(prevDirector, prevBridge, new HudCommand(0, HudAction.OpenMeta, 0));
+    Check(pHud.StageMusic is { PreviewingId: null }, "Release must clear _musicPreviewingId.");
+
+    // 4. Real-time rotation once per frame: Esc BlockCombat, Briefing pause, and pre-combat !Ready all rotate on time.
+    foreach (var mode in new[] { "combat", "esc", "briefing", "loading" })
+    {
+        using var tDir = new TestDirectory();
+        var store = new MetaProfileStore(tDir.Path, _ => { });
+        store.TryToggleStageMusic("proto_bahamut", out _, out _);
+        var b = new FakeBridge { InQuest = true, Ready = mode != "loading", BlockCombat = mode == "esc" };
+        var d = new RunDirector(tDir.Path, new SurvivorSettings(1800, 12, 1, 321, EnforceUnlocks: false), _ => { });
+        for (int i = 0; i < 5; i++)
+            d.Tick(b, 0.1, null, true);
+        string startEvent = b.LastStageBgmOverride ?? "";
+        Check(!string.IsNullOrEmpty(startEvent), $"[{mode}] expected initial override.");
+        float dur = StageMusicCatalog.All.First(t => t.EventName == startEvent).DurationSeconds;
+        if (mode == "briefing")
+            d.Tick(b, 0.1, new HudCommand(0, HudAction.ToggleBriefing, 0), true);
+        int maxTicks = (int)Math.Ceiling(dur * 10f) + 60;
+        int ticks = 0;
+        while (ticks < maxTicks && b.LastStageBgmOverride == startEvent)
+        {
+            d.Tick(b, 0.1, null, true);
+            ticks++;
+        }
+        int expectedTicks = (int)Math.Ceiling(dur * 10f);
+        Check(Math.Abs(ticks - expectedTicks) <= 15,
+            $"[{mode}] rotation took {ticks} ticks, expected ~{expectedTicks} (once per real frame, unclamped music clock).");
+        d.Release(b);
+    }
+
+    // 5. Failed initial play and failed rotation: keep old state/override, retry ~1/s, do not skip track, log once.
+    using var failDir = new TestDirectory();
+    var failStore = new MetaProfileStore(failDir.Path, _ => { });
+    failStore.TryToggleStageMusic("proto_bahamut", out _, out _);
+    failStore.TryToggleStageMusic("seofon_tweyen", out _, out _);
+    failStore.TryToggleStageMusic(StageMusicCatalog.DefaultId, out _, out _); // 2 non-default tracks -> real PlayStageBgm start
+    var logs = new List<string>();
+    var fb = new FakeBridge { InQuest = true, Ready = true, BlockCombat = true, FailStageBgmPlay = true };
+    var fd = new RunDirector(failDir.Path, new SurvivorSettings(1800, 12, 1, 99, EnforceUnlocks: false), logs.Add);
+    for (int i = 0; i < 35; i++)
+        fd.Tick(fb, 0.1, null, true);
+    Check(fb.PlayedStageBgms.Count == 0 && fb.LastStageBgmOverride is null,
+        "Failed initial start must not mark started or set override.");
+    Check(fb.StageBgmPlayAttempts.Count is >= 3 and <= 4 && fb.StageBgmPlayAttempts.Distinct().Count() == 1,
+        $"Failed start must retry ~1/sec, got {fb.StageBgmPlayAttempts.Count} attempts.");
+    Check(logs.Count(l => l.Contains("failed to play", StringComparison.Ordinal)) == 1,
+        "Initial start failure must be logged exactly once per track.");
+
+    fb.FailStageBgmPlay = false;
+    for (int i = 0; i < 15; i++)
+        fd.Tick(fb, 0.1, null, true);
+    Check(fb.PlayedStageBgms.Count == 1 && fb.LastStageBgmOverride == fb.PlayedStageBgms[0],
+        "Initial start retry must succeed once audio is available.");
+    string startedEvent = fb.PlayedStageBgms[0];
+    float startedDur = StageMusicCatalog.All.First(t => t.EventName == startedEvent).DurationSeconds;
+    fb.StageBgmPlayAttempts.Clear();
+
+    fb.FailStageBgmPlay = true;
+    int failTicks = (int)Math.Ceiling(startedDur * 10f) + 120;
+    for (int i = 0; i < failTicks; i++)
+        fd.Tick(fb, 0.1, null, true);
+    Check(fb.LastStageBgmOverride == startedEvent && fb.PlayedStageBgms.Count == 1,
+        "Failed rotation must keep the old track override and commit nothing.");
+    Check(fb.StageBgmPlayAttempts.Count >= 8 && fb.StageBgmPlayAttempts.Distinct().Count() == 1,
+        $"Failed rotation must retry the same pending track ~1/s without skipping, got {fb.StageBgmPlayAttempts.Count} attempts across {fb.StageBgmPlayAttempts.Distinct().Count()} events.");
+    string pendingEvent = fb.StageBgmPlayAttempts[0];
+    Check(logs.Count(l => l.Contains("failed to play", StringComparison.Ordinal)) == 2,
+        "Failed rotation must log once for the failing track.");
+
+    fb.FailStageBgmPlay = false;
+    for (int i = 0; i < 15 && fb.LastStageBgmOverride == startedEvent; i++)
+        fd.Tick(fb, 0.1, null, true);
+    Check(fb.LastStageBgmOverride == pendingEvent && fb.PlayedStageBgms[^1] == pendingEvent,
+        "Recovered rotation must play the held pending track rather than skipping to another track.");
+    fd.Release(fb);
+
+    // 6. Item 5: NativeHudHidden mirrors NativeMenuOpen in quest and training HUD states.
+    using var shDir = new TestDirectory();
+    var shBridge = new FakeBridge { InQuest = true, Ready = true };
+    var shDirector = new RunDirector(shDir.Path, new SurvivorSettings(1800, 12, 1, 7, EnforceUnlocks: false), _ => { });
+    for (int i = 0; i < 20; i++)
+        shDirector.Tick(shBridge, 0.1, null, true);
+    shBridge.NativeMenuOpen = true;
+    Check(shDirector.Tick(shBridge, 0.1, null, true).NativeHudHidden,
+        "Quest HUD must report NativeHudHidden while native menu is open.");
+    shBridge.NativeMenuOpen = false;
+    Check(!shDirector.Tick(shBridge, 0.1, null, true).NativeHudHidden,
+        "Quest HUD must clear NativeHudHidden once native menu closes.");
+    shBridge.InQuest = false;
+    shBridge.Ready = false;
+    shBridge.IsTraining = true;
+    shBridge.NativeMenuOpen = true;
+    Check(shDirector.Tick(shBridge, 0.1, null, true, new TrainingCommand(TrainingCommandKind.Enable)).NativeHudHidden,
+        "Inactive training HUD must report NativeHudHidden from frame.");
+    shBridge.Ready = true;
+    var shActive = shDirector.Tick(shBridge, 0.1, null, true);
+    Check(shActive.NativeHudHidden, "Active training HUD must report NativeHudHidden from frame.");
+    shBridge.NativeMenuOpen = false;
+    Check(!shDirector.Tick(shBridge, 0.1, null, true).NativeHudHidden,
+        "Active training HUD must clear NativeHudHidden when menu closes.");
+    shDirector.Release(shBridge);
+}
+
 static void DifficultySystemScalingAndUnlockChecks()
 {
     // 1. Difficulty catalog table, monotonic scaling, clamping, unlock gating and Rolan Phase 2 schedule.
@@ -9004,16 +9383,16 @@ static void DifficultySystemScalingAndUnlockChecks()
     {
         (QuestDifficulty.Standard, "Standard", "The baseline 30-minute survival trial.", "",
             1.00f, 1.00f, 1.00f, 0, 1.00f,
-            120, 1, 0, 180, 120, 0, 900, 1200, 1050, 120, 2, 8),
+            120, 1, 0, 180, 120, 0, 900, 1200, 1050, 120, 1, 8),
         (QuestDifficulty.VeryHard, "Very Hard", "Hardened foes and faster merchant visits.", "Clear Standard to unlock",
             1.75f, 1.40f, 1.35f, 6, 1.50f,
-            90, 2, 1, 135, 90, 1, 720, 960, 835, 90, 3, 12),
+            90, 2, 1, 135, 90, 1, 720, 960, 835, 90, 2, 12),
         (QuestDifficulty.Insanity, "Insanity", "Relentless aggression with double-stock shops.", "Clear Very Hard to unlock",
             3.00f, 1.85f, 1.75f, 14, 2.25f,
-            70, 2, 2, 105, 70, 2, 540, 780, 635, 70, 4, 16),
+            70, 2, 2, 105, 70, 2, 540, 780, 635, 70, 2, 16),
         (QuestDifficulty.Ultimate, "Ultimate", "Cataclysmic onslaught. Maximum merchant access.", "Clear Insanity to unlock",
             5.00f, 2.50f, 2.25f, 26, 3.50f,
-            55, 3, 3, 82, 55, 3, 360, 600, 440, 55, 6, 24),
+            55, 3, 3, 82, 55, 3, 360, 600, 440, 55, 2, 24),
     };
     for (int i = 0; i < expected.Length; i++)
     {
@@ -9043,7 +9422,7 @@ static void DifficultySystemScalingAndUnlockChecks()
           standardSpec.HistoriathBonusVisits == 0 &&
           standardSpec.RolanAnchorElapsedSeconds == 900 && standardSpec.RolanPhase2UnlockElapsedSeconds == 1200 &&
           standardSpec.RolanCadenceStartElapsedSeconds == 1050 && standardSpec.RolanCadenceIntervalSeconds == 120 &&
-          standardSpec.RolanMaxExPerVisit == 2 && standardSpec.RolanMaxRollsPerVisit == 8,
+          standardSpec.RolanMaxExPerVisit == 1 && standardSpec.RolanMaxRollsPerVisit == 8,
         "Standard difficulty must preserve the exact 1.0.0 baseline constants.");
     for (int i = 1; i < DifficultyCatalog.Count; i++)
     {
@@ -9066,7 +9445,7 @@ static void DifficultySystemScalingAndUnlockChecks()
               cur.RolanPhase2UnlockElapsedSeconds < prev.RolanPhase2UnlockElapsedSeconds &&
               cur.RolanCadenceStartElapsedSeconds < prev.RolanCadenceStartElapsedSeconds &&
               cur.RolanCadenceIntervalSeconds < prev.RolanCadenceIntervalSeconds &&
-              cur.RolanMaxExPerVisit > prev.RolanMaxExPerVisit &&
+              cur.RolanMaxExPerVisit >= prev.RolanMaxExPerVisit &&
               cur.RolanMaxRollsPerVisit > prev.RolanMaxRollsPerVisit,
             $"Difficulty tier {cur.Name} must accelerate Rolan and raise visit limits monotonically.");
     }
@@ -9352,7 +9731,7 @@ static void DifficultySystemScalingAndUnlockChecks()
     var resolvedVoucher = ExchangeCatalog.ResolveTransmarvelVoucher(null);
     Check(RolanCatalog.VoucherCostMultiplier == 10 &&
           RolanCatalog.ExCostVouchers == 30 && RolanCatalog.SpellModCostVouchers == 20 &&
-          RolanCatalog.MaxExPromotionsPerVisit == 2 && RolanCatalog.MaxRollsPerVisit == 8 &&
+          RolanCatalog.MaxExPromotionsPerVisit == 1 && RolanCatalog.MaxRollsPerVisit == 8 &&
           RolanCatalog.SubstatRollCost(0) == 10 && RolanCatalog.SubstatRollCost(1) == 20 &&
           RolanCatalog.SubstatRollCost(2) == 40,
         "Rolan Voucher costs or default visit limits changed.");
@@ -9407,10 +9786,10 @@ static void DifficultySystemScalingAndUnlockChecks()
         rolan.Reset();
         rolan.BeginVisit(prog, isAnchorVisit: false);
         var state = rolan.BuildShopState(1, prog, 0, false, resolvedVoucher.ItemId, resolvedVoucher.SpriteName, false, 600, "", 0);
-        Check(state.ExPromotionLimit == 2 && state.RollLimit == 8 &&
+        Check(state.ExPromotionLimit == 1 && state.RollLimit == 8 &&
               state.ExCostVouchers == RolanCatalog.ExCostVouchers && state.ExCostVouchers == 30 &&
               state.SpellModCostVouchers == RolanCatalog.SpellModCostVouchers && state.SpellModCostVouchers == 20,
-            "Default Rolan visit must keep 2 EX / 8 rolls at 30 / 20 Vouchers.");
+            "Default (Standard) Rolan visit must keep 1 EX / 8 rolls at 30 / 20 Vouchers.");
     }
 
     // 6. RunDirector town quest-counter difficulty prompt flow.
@@ -9542,6 +9921,479 @@ static void DifficultySystemScalingAndUnlockChecks()
             $"Very Hard victory did not persist unlock (unlocked={saved.HighestDifficultyUnlocked}, cleared={saved.HighestDifficultyCleared}).");
         director.Release(bridge);
     }
+}
+
+
+static void HyperModeScheduleContractsAndFullRun()
+{
+    const System.Reflection.BindingFlags InstFlags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+
+    // 1. Precomputed specs, constants, curve equality and merchant slot separation on all 4 Hyper difficulties.
+    Check(HyperMode.Pace == 2 && HyperMode.RunDurationSeconds == 900 &&
+          HyperMode.XpMultiplier == 2.0f && HyperMode.GoldMultiplier == 1.5f &&
+          Math.Abs(HyperMode.ExpectedGoldFractionOfNormal - 0.75) < 1e-9 &&
+          HyperMode.BossHpMultiplier == 1.00f && HyperMode.MobHpMultiplier == 1.00f &&
+          HyperMode.EnemyDamageMultiplier == 1.15f &&
+          HyperMode.EnemyCooldownRateMultiplier == 1.15f &&
+          HyperMode.TimedChestIntervalSeconds == 45 && HyperMode.RareTreasureCooldownSeconds == 15 &&
+          HyperMode.RareTreasureChanceMultiplier == 2 && HyperMode.RareTreasureMaxThresholdPer10000 == 150 &&
+          HyperMode.FinaleSeconds == 45 && HyperMode.FinalVaultSecondsBeforeEnd == 30 &&
+          HyperMode.BossQueueLifetimeSeconds == 75 && HyperMode.MerchantStaySeconds == 20,
+        "HyperMode named constants drifted from the spec.");
+    int[] expectedCycles = [75, 66, 60, 60];
+    int[] expectedAnchors = [425, 374, 280, 160];
+    int[] expectedPhase2 = [600, 480, 390, 300];
+    int[] expectedEx = [1, 2, 2, 2];
+    for (int i = 0; i < DifficultyCatalog.Count; i++)
+    {
+        var d = (QuestDifficulty)i;
+        var n = DifficultyCatalog.Get(d);
+        var h = DifficultyCatalog.Get(d, hyper: true);
+        int c = expectedCycles[i];
+        Check(ReferenceEquals(n, DifficultyCatalog.Get(d, hyper: false)) && !n.IsHyper && n.MerchantStaySeconds == 30 &&
+              ReferenceEquals(h, DifficultyCatalog.Get(d, hyper: true)) && h.IsHyper && h.MerchantStaySeconds == 20,
+            $"DifficultyCatalog caching / MerchantStaySeconds wrong for {d}.");
+        Check(HyperMode.CycleSeconds(d) == c &&
+              h.SierokarteIntervalSeconds == c && HyperMode.SierokarteOffsetSeconds(c) == 0 &&
+              HyperMode.HistoriathOffsetSeconds(c) == c / 3 && HyperMode.RolanOffsetSeconds(c) == 2 * c / 3 &&
+              h.HistoriathFirstSeconds == c + c / 3 && h.HistoriathIntervalSeconds == c &&
+              h.RolanCadenceStartElapsedSeconds == c + 2 * c / 3 && h.RolanCadenceIntervalSeconds == c &&
+              h.RolanAnchorElapsedSeconds == expectedAnchors[i] && h.RolanAnchorElapsedSeconds == HyperMode.RolanAnchorSeconds(d, n.RolanAnchorElapsedSeconds) &&
+              h.RolanPhase2UnlockElapsedSeconds == expectedPhase2[i] &&
+              h.SierokarteBonusVisits == n.SierokarteBonusVisits + 1 && h.HistoriathBonusVisits == n.HistoriathBonusVisits + 1 &&
+              h.RolanMaxExPerVisit == expectedEx[i] && h.RolanMaxRollsPerVisit == n.RolanMaxRollsPerVisit &&
+              Math.Abs(h.EnemyDamageMultiplier - n.EnemyDamageMultiplier * HyperMode.EnemyDamageMultiplier) < 1e-5f &&
+              Math.Abs(h.EnemyCoolTimeRate - n.EnemyCoolTimeRate * 1.15f) < 1e-5f &&
+              DifficultyCatalog.RolanPhase2UnlockTick(h, 900) == expectedPhase2[i] * 10L &&
+              !DifficultyCatalog.IsRolanPhase2Unlocked(h, expectedPhase2[i] * 10 - 1, 900) &&
+              DifficultyCatalog.IsRolanPhase2Unlocked(h, expectedPhase2[i] * 10, 900),
+            $"Hyper merchant / Phase 2 spec values wrong on {d}.");
+        Check(n.MerchantStaySeconds == 30 && n.SierokarteIntervalSeconds is 120 or 90 or 70 or 55 &&
+              n.RolanMaxExPerVisit == expectedEx[i],
+            $"Normal spec was modified by Hyper derivation on {d}.");
+
+        // Candidate spawn seconds for each merchant in Hyper (strict superset of actual visits).
+        var sieroSpawns = new List<int>();
+        for (int s = c; s * 10 + 10 * RunDirector.TicksPerSecond < 900 * RunDirector.TicksPerSecond; s += c)
+            sieroSpawns.Add(s);
+        var histSpawns = new List<int>();
+        for (int s = h.HistoriathFirstSeconds; s + 10 < 900; s += h.HistoriathIntervalSeconds)
+            histSpawns.Add(s);
+        var rolanSpawns = new List<int>();
+        for (int s = 1; s + 10 < 900; s++)
+            if (s == h.RolanAnchorElapsedSeconds || (s >= h.RolanCadenceStartElapsedSeconds && (s - h.RolanCadenceStartElapsedSeconds) % h.RolanCadenceIntervalSeconds == 0))
+                rolanSpawns.Add(s);
+        Check(rolanSpawns.Contains(h.RolanAnchorElapsedSeconds),
+            $"Hyper Rolan guaranteed anchor {h.RolanAnchorElapsedSeconds} on {d} is not a scheduled visit.");
+        var allSlots = new List<(int Merchant, int Start)>();
+        foreach (int s in sieroSpawns) allSlots.Add((0, s));
+        foreach (int s in histSpawns) allSlots.Add((1, s));
+        foreach (int s in rolanSpawns) allSlots.Add((2, s));
+        allSlots.Sort((a, b) => a.Start.CompareTo(b.Start));
+        for (int a = 0; a < allSlots.Count; a++)
+            for (int b = a + 1; b < allSlots.Count; b++)
+                if (allSlots[b].Start >= allSlots[a].Start + h.MerchantStaySeconds) break;
+                else
+                    Check(false, $"Hyper merchant slot overlap on {d}: merchant {allSlots[a].Merchant} at {allSlots[a].Start}s overlaps merchant {allSlots[b].Merchant} at {allSlots[b].Start}s (stay {h.MerchantStaySeconds}s).");
+    }
+
+    // Curve equality f_hyper(t) == f_normal(2t) for mob target count, mob level and HP scale, plus normal pace-1 identity.
+    int reqId = 0;
+    var encNormal = new Encounters(new RunRandom(77), 300, 12, () => ++reqId, _ => { }, 1f, 1);
+    var encHyper = new Encounters(new RunRandom(77), 300, 12, () => ++reqId, _ => { }, 1f, HyperMode.Pace);
+    for (int t = 0; t <= 10800; t += 37)
+    {
+        Check(encHyper.TargetMobsAt(t) == encNormal.TargetMobsAt(t * HyperMode.Pace),
+            $"Hyper TargetMobsAt curve mismatch at real tick {t}.");
+        Check(Encounters.MobLevel(t * HyperMode.Pace) == Encounters.MobLevel(t * 2) &&
+              Encounters.CustomHpScaleAt(t * HyperMode.Pace) == Encounters.CustomHpScaleAt(t * 2),
+            $"Schedule-tick mob level / HP curve mismatch at real tick {t}.");
+    }
+
+    using var dir = new TestDirectory();
+    var seedStore = new MetaProfileStore(dir.Path, _ => { });
+    Check(seedStore.TryRecordDifficultyClear(QuestDifficulty.Standard), "Could not seed Standard clear for Hyper unlock checks.");
+    Check(seedStore.TrySaveUnlockProgress(0, 0, 0, 0, 0, 0, 0, 0, 0L, new[] { UnlockCatalog.All.First(u => u.UnlocksEncounter == UnlockCatalog.EncounterRolan).Id }), "Could not seed Rolan encounter unlock for Hyper anchor check.");
+
+    var inner = new FakeBridge { InQuest = false, InTown = true, NaturalKills = true, Attack = 50000 };
+    var bridge = new DifficultyTestBridge(inner);
+    var logs = new List<string>();
+    // Very Hard requires unlock (seeded Standard clear grants Very Hard) and Hyper combines with it on the default 900 s duration.
+    var director = new RunDirector(dir.Path, new SurvivorSettings(1800, 120, 12, 4242, UseNativeConfluxUi: false, EnforceUnlocks: true), logs.Add);
+    HudState StepTown(HudCommand? command = null) => director.Tick(bridge, 0.1, command, upgradeUiAvailable: true);
+
+    // 2. Confirm / Cancel semantics, default off, no Hyper unlock gate, locked difficulty still refused.
+    bridge.Advance();
+    var hud = StepTown(new HudCommand(0, HudAction.OpenDifficultySelect, 0));
+    Check(hud.ActiveDifficultySelect is { HyperSelected: false } && !hud.HyperMode, "Hyper selector did not default off.");
+    hud = StepTown(new HudCommand(0, HudAction.ConfirmDifficulty, (int)QuestDifficulty.Ultimate, Hyper: true));
+    Check(hud.ActiveDifficultySelect is not null, "Hyper bypassed locked difficulty (Ultimate on a fresh profile).");
+    hud = StepTown(new HudCommand(0, HudAction.CancelDifficulty, 0, Hyper: false));
+    Check(hud.ActiveDifficultySelect is null, "CancelDifficulty with default Hyper=false failed to close selector.");
+    hud = StepTown(new HudCommand(0, HudAction.OpenDifficultySelect, 0));
+    Check(hud.ActiveDifficultySelect is { HyperSelected: false }, "Cancel must leave _selectedHyper unchanged.");
+    hud = StepTown(new HudCommand(0, HudAction.ConfirmDifficulty, (int)QuestDifficulty.Standard, Hyper: true));
+    Check(hud.ActiveDifficultySelect is null && hud.HyperMode && hud.ActiveDifficulty == QuestDifficulty.Standard &&
+          logs.Any(l => l.Contains("difficulty selected: Standard hyper=True", StringComparison.Ordinal)),
+        "Confirming Hyper Standard did not set selection or log hyper=True.");
+    hud = StepTown(new HudCommand(0, HudAction.OpenDifficultySelect, 0));
+    Check(hud.ActiveDifficultySelect is { HyperSelected: true }, "Selector did not reopen with prior Hyper selection.");
+    hud = StepTown(new HudCommand(0, HudAction.CancelDifficulty, 0, Hyper: false));
+    hud = StepTown(new HudCommand(0, HudAction.OpenDifficultySelect, 0));
+    Check(hud.ActiveDifficultySelect is { HyperSelected: true }, "CancelDifficulty must leave _selectedHyper true.");
+    hud = StepTown(new HudCommand(0, HudAction.CancelDifficulty, 0));
+
+    // Use Standard for exact 2x XP / 1.5x gold multipliers and 425 s Rolan anchor.
+    hud = StepTown(new HudCommand(0, HudAction.OpenDifficultySelect, 0));
+    hud = StepTown(new HudCommand(0, HudAction.ConfirmDifficulty, (int)QuestDifficulty.Standard, Hyper: true));
+    Check(hud.ActiveDifficulty == QuestDifficulty.Standard && hud.HyperMode, "Failed to select Standard Hyper.");
+
+    // 3. Full 15:00 Hyper run.
+    inner.InQuest = true;
+    inner.InTown = false;
+    bool sawStagingHud = false;
+    bool sawBossCutIn = false;
+    int lastCutInId = 0;
+    var cutInIds = new List<int>();
+    var bossQueueFirstSec = new Dictionary<int, int>();
+    bool checkedMultipliers = false;
+    HudState? victoryHud = null;
+    for (int i = 0; i < 12000; i++)
+    {
+        bridge.Advance();
+        HudCommand? command = hud.Cards.Length > 0 ? new HudCommand(hud.OfferId, HudAction.Select, 0) : null;
+        if (hud.ActiveTreasure is { } tc) command = new HudCommand(tc.CeremonyId, HudAction.DismissTreasure, 0);
+        hud = director.Tick(bridge, 0.1, command, upgradeUiAvailable: true);
+
+        Check(!hud.Banner.Contains("BOSS APPROACHING", StringComparison.Ordinal),
+            $"Old BOSS APPROACHING banner reappeared: {hud.Banner}");
+        Check(hud.DurationSeconds == 900, $"Hyper HUD DurationSeconds={hud.DurationSeconds}, expected 900.");
+
+        if (hud.VictorySummary is null)
+        {
+            Check(hud.BossIntervalSeconds == 120 && hud.MerchantStaySeconds == 20 && hud.HyperMode,
+                $"Hyper HUD pacing fields wrong: BossInterval={hud.BossIntervalSeconds}, Stay={hud.MerchantStaySeconds}, Hyper={hud.HyperMode}.");
+            if (hud.ActiveSeconds == 0) sawStagingHud = hud.BossIntervalSeconds == 120;
+        }
+
+        if (hud.BossCutIn is { } cut)
+        {
+            Check(cut.SlotCount == Encounters.BossSlotCount && cut.Slot is >= 1 && cut.Model != 0 && cut.Level > 0 &&
+                  !string.IsNullOrWhiteSpace(cut.Name) &&
+                  cut.Name == Encounters.BossName(cut.Model) &&
+                  (cut.PartnerModel != 0 ? cut.PartnerName == Encounters.BossName(cut.PartnerModel) : cut.PartnerName is null),
+                $"Invalid BossCutIn fields: {cut}");
+            if (cut.Id != lastCutInId)
+            {
+                int arrivalsNow = inner.UiSounds.Count(s => s == UiCue.BossArrival);
+                Check(cut.Id > lastCutInId && cut.Id == cutInIds.Count + 1 && arrivalsNow >= cutInIds.Count + 1,
+                    $"BossCutIn Id did not increment by 1 or sound missing ({lastCutInId} -> {cut.Id}, sounds={arrivalsNow}).");
+                lastCutInId = cut.Id;
+                sawBossCutIn = true;
+                cutInIds.Add(cut.Id);
+            }
+        }
+        else if (sawBossCutIn && hud.VictorySummary is null)
+        {
+            Check(false, "BossCutIn was cleared before Finish.");
+        }
+
+        if (!checkedMultipliers && inner.Frame.CombatAllowed && hud.ActiveSeconds >= 1.0)
+        {
+            checkedMultipliers = true;
+            float xpMult = (float)typeof(RunDirector).GetProperty("CurrentXpMultiplier", InstFlags)!.GetValue(director)!;
+            float goldMult = (float)typeof(RunDirector).GetProperty("CurrentGoldMultiplier", InstFlags)!.GetValue(director)!;
+            int xp40 = (int)typeof(RunDirector).GetMethod("ScaleRewardXp", InstFlags, null, [typeof(int)], null)!.Invoke(director, [40])!;
+            int gold100 = (int)typeof(RunDirector).GetMethod("ScaleRewardGold", InstFlags, null, [typeof(int)], null)!.Invoke(director, [100])!;
+            Check(Math.Abs(xpMult - 2.0f) < 1e-4f && Math.Abs(goldMult - 1.5f) < 1e-4f && xp40 == 80 && gold100 == 150,
+                $"Hyper XP/gold multipliers wrong: xpMult={xpMult}, goldMult={goldMult}, xp40={xp40}, gold100={gold100}.");
+        }
+
+        if (hud.ActiveSeconds >= 897.0 && hud.VictorySummary is null)
+            typeof(RunDirector).GetField("_gold", InstFlags)!.SetValue(director, 7000L);
+
+        if (hud.VictorySummary is not null)
+        {
+            victoryHud = hud;
+            break;
+        }
+    }
+
+    Check(victoryHud is not null && victoryHud.Status == "Survived" && victoryHud.VictorySummary is { } vSummary &&
+          vSummary.Hyper && vSummary.Difficulty == QuestDifficulty.Standard &&
+          Math.Abs(victoryHud.ActiveSeconds - 900.0) < 1e-6 && victoryHud.DurationSeconds == 900 &&
+          victoryHud.HyperMode && victoryHud.BossCutIn is null &&
+          vSummary.TotalGold == 7000L && vSummary.Rank == "A",
+        $"Full Hyper run did not end at 15:00 as Survived with Hyper summary / 0.75 gold grade (status={victoryHud?.Status}, active={victoryHud?.ActiveSeconds}, gold={victoryHud?.VictorySummary?.TotalGold}, rank={victoryHud?.VictorySummary?.Rank}).");
+    Check(sawStagingHud && checkedMultipliers, "Did not verify Staging Hyper HUD or XP/gold multipliers.");
+    string greeting = RunDirector.FormatRolanPrePhase2Greeting(600.0);
+    Check(greeting == "Raise a passive at max level to EX. Substats and augments open in 10:00." &&
+          !greeting.Contains("remains", StringComparison.Ordinal) && !greeting.Contains("open when", StringComparison.Ordinal) &&
+          RunDirector.FormatRolanPrePhase2Greeting(65.2) == "Raise a passive at max level to EX. Substats and augments open in 1:06.",
+        $"Rolan pre-Phase-2 greeting format wrong: {greeting}");
+    Check(inner.QuestClockSyncs.Where(q => q.HasValue).All(q => q!.Value >= -0.01 && q!.Value <= 900.01) &&
+          inner.QuestClockSyncs.Where(q => q.HasValue).Any(q => q!.Value > 890.0),
+        "Hyper quest clock was not synced to the 900 s duration.");
+    Check(logs.Any(l => l.Contains("run combat", StringComparison.Ordinal) && l.Contains("hyper=True", StringComparison.Ordinal)),
+        "Combat start log missing hyper=True.");
+
+    // 7 boss slots at 120 s real steps (120, 240, ..., 840 s).
+    foreach (var line in logs)
+    {
+        var m = System.Text.RegularExpressions.Regex.Match(line, @"boss queued slot=(\d+)\b.*?active=(\d+)s");
+        if (!m.Success) continue;
+        int slot = int.Parse(m.Groups[1].Value);
+        int sec = int.Parse(m.Groups[2].Value);
+        if (!bossQueueFirstSec.ContainsKey(slot)) bossQueueFirstSec[slot] = sec;
+    }
+    for (int slot = 1; slot <= Encounters.BossSlotCount; slot++)
+        Check(bossQueueFirstSec.TryGetValue(slot, out int sec) && sec == slot * 120,
+            $"Hyper boss slot {slot} queued at {sec}s instead of {slot * 120}s.");
+    Check(Encounters.BossSlotCount == 7, "Boss slot count changed from 7.");
+
+    Check(sawBossCutIn && cutInIds.Count >= 2 && cutInIds[^1] >= 2 &&
+          inner.UiSounds.Count(s => s == UiCue.BossArrival) >= cutInIds.Count,
+        $"Expected multiple boss cut-ins with BossArrival sound in full run (got {cutInIds.Count}).");
+
+    // Rolan guaranteed anchor at 425 s and merchant spawns separated by at least the 20 s stay.
+    Check(logs.Any(l => l.Contains("rolan spawned active=425s anchor=True", StringComparison.Ordinal)),
+        "Hyper Rolan guaranteed anchor visit at 425 s did not happen. Merchant logs: " +
+        string.Join(" | ", logs.Where(l => l.Contains("rolan") || l.Contains("sierokarte") || l.Contains("historiath"))));
+    var merchantSpawnTimes = new List<(string Npc, int Sec)>();
+    foreach (var line in logs)
+    {
+        foreach (string npc in new[] { "sierokarte", "historiath", "rolan" })
+        {
+            string marker = $"{npc} spawned active=";
+            int mi = line.IndexOf(marker, StringComparison.Ordinal);
+            if (mi < 0) continue;
+            string tail = line.Substring(mi + marker.Length);
+            int end = tail.IndexOf('s');
+            merchantSpawnTimes.Add((npc, int.Parse(tail.Substring(0, end))));
+        }
+    }
+    for (int a = 0; a < merchantSpawnTimes.Count; a++)
+        for (int b = a + 1; b < merchantSpawnTimes.Count; b++)
+            if (merchantSpawnTimes[a].Npc != merchantSpawnTimes[b].Npc)
+                Check(Math.Abs(merchantSpawnTimes[a].Sec - merchantSpawnTimes[b].Sec) >= 20,
+                    $"Live Hyper merchant visits too close: {merchantSpawnTimes[a]} vs {merchantSpawnTimes[b]}.");
+
+    // 4. Leave quest -> LeaveScope resets _runHyper; next run confirmed Hyper=false is 1800 s normal with 1x rewards.
+    director.Release(bridge);
+    inner.InQuest = false;
+    inner.InTown = true;
+    bridge.Advance();
+    hud = director.Tick(bridge, 0.1, null, upgradeUiAvailable: true);
+    Check(!((bool)typeof(RunDirector).GetField("_runHyper", InstFlags)!.GetValue(director)!) &&
+          hud.BossCutIn is null && hud.DurationSeconds == 1800 && hud.HyperMode,
+        "LeaveScope did not reset quest _runHyper / BossCutIn / duration (town HyperMode stays _selectedHyper).");
+
+    using var normDir = new TestDirectory();
+    var normGame = new FakeBridge { InQuest = true, InTown = false, NaturalKills = true, Attack = 50000 };
+    var normDirector = new RunDirector(normDir.Path, new SurvivorSettings(1800, 120, 12, 99, UseNativeConfluxUi: false), _ => { });
+    HudState normHud = Step(normDirector, normGame, new HudCommand(0, HudAction.ConfirmDifficulty, (int)QuestDifficulty.Standard, Hyper: true), showUi: false);
+    Check(!normHud.HyperMode, "ConfirmDifficulty outside the open selector must not mutate run state.");
+    normDirector.Release(normGame);
+    var normInner = new FakeBridge { InQuest = false, InTown = true, NaturalKills = true, Attack = 50000 };
+    var normBridge = new DifficultyTestBridge(normInner);
+    var normDirector2 = new RunDirector(normDir.Path, new SurvivorSettings(1800, 120, 12, 99, UseNativeConfluxUi: false), _ => { });
+    normBridge.Advance();
+    normDirector2.Tick(normBridge, 0.1, new HudCommand(0, HudAction.OpenDifficultySelect, 0), true);
+    normBridge.Advance();
+    var selHud = normDirector2.Tick(normBridge, 0.1, new HudCommand(0, HudAction.ConfirmDifficulty, (int)QuestDifficulty.Standard, Hyper: false), true);
+    Check(selHud.ActiveDifficultySelect is null && !selHud.HyperMode, "Confirming Hyper=false failed.");
+    normInner.InQuest = true;
+    normInner.InTown = false;
+    bool sawNormalStaging = false;
+    HudState? normalActiveHud = null;
+    for (int i = 0; i < 600; i++)
+    {
+        normBridge.Advance();
+        normalActiveHud = normDirector2.Tick(normBridge, 0.1, normalActiveHud is { Cards.Length: > 0 } ? new HudCommand(normalActiveHud.OfferId, HudAction.Select, 0) : null, true);
+        if (normalActiveHud.ActiveSeconds == 0) sawNormalStaging |= normalActiveHud is { DurationSeconds: 1800, BossIntervalSeconds: 240, MerchantStaySeconds: 30, HyperMode: false };
+        if (normalActiveHud.ActiveSeconds >= 1.0) break;
+    }
+    Check(sawNormalStaging && normalActiveHud is not null &&
+          normalActiveHud is { DurationSeconds: 1800, BossIntervalSeconds: 240, MerchantStaySeconds: 30, HyperMode: false },
+        "Next normal run did not restore 1800 s / 240 s boss slots / 30 s merchant stays.");
+    float nXpMult = (float)typeof(RunDirector).GetProperty("CurrentXpMultiplier", InstFlags)!.GetValue(normDirector2)!;
+    float nGoldMult = (float)typeof(RunDirector).GetProperty("CurrentGoldMultiplier", InstFlags)!.GetValue(normDirector2)!;
+    int nXp37 = (int)typeof(RunDirector).GetMethod("ScaleRewardXp", InstFlags, null, [typeof(int)], null)!.Invoke(normDirector2, [37])!;
+    Check(Math.Abs(nXpMult - 1f) < 1e-5f && Math.Abs(nGoldMult - 1f) < 1e-5f && nXp37 == 37,
+        "Normal Standard XP/gold multipliers are not numerically 1x.");
+    normDirector2.Release(normBridge);
+
+    // 5. Hyper victory counts as a clear of the run difficulty (short Very Hard Hyper run on a Standard-cleared profile).
+    using var vhDir = new TestDirectory();
+    var vhSeed = new MetaProfileStore(vhDir.Path, _ => { });
+    Check(vhSeed.TryRecordDifficultyClear(QuestDifficulty.Standard), "Seed Standard clear for VH Hyper failed.");
+    var vhInner = new FakeBridge { InQuest = false, InTown = true, NaturalKills = true, Attack = 50000 };
+    var vhBridge = new DifficultyTestBridge(vhInner);
+    var vhDirector = new RunDirector(vhDir.Path, new SurvivorSettings(6, 60, 8, 77, UseNativeConfluxUi: false, EnforceUnlocks: true), _ => { });
+    vhBridge.Advance();
+    vhDirector.Tick(vhBridge, 0.1, new HudCommand(0, HudAction.OpenDifficultySelect, 0), true);
+    vhBridge.Advance();
+    var vhSel = vhDirector.Tick(vhBridge, 0.1, new HudCommand(0, HudAction.ConfirmDifficulty, (int)QuestDifficulty.VeryHard, Hyper: true), true);
+    Check(vhSel.ActiveDifficulty == QuestDifficulty.VeryHard && vhSel.HyperMode, "VH Hyper select failed.");
+    vhInner.InQuest = true;
+    vhInner.InTown = false;
+    HudState? vhVictory = null;
+    for (int i = 0; i < 600; i++)
+    {
+        vhBridge.Advance();
+        var h = vhDirector.Tick(vhBridge, 0.1, null, true);
+        if (h.Cards.Length > 0)
+            h = vhDirector.Tick(vhBridge, 0.1, new HudCommand(h.OfferId, HudAction.Select, 0), true);
+        if (h.VictorySummary is not null) { vhVictory = h; break; }
+    }
+    Check(vhVictory is { Status: "Survived", DurationSeconds: 3, HyperMode: true, VictorySummary: { Hyper: true, Difficulty: QuestDifficulty.VeryHard } },
+        $"Short Very Hard Hyper run did not Survive at half duration (got {vhVictory?.Status}, dur={vhVictory?.DurationSeconds}).");
+    var vhSaved = new MetaProfileStore(vhDir.Path, _ => { });
+    Check(vhSaved.HighestDifficultyCleared == 1 && vhSaved.HighestDifficultyUnlocked == 2,
+        $"Hyper Very Hard victory did not record Very Hard clear (cleared={vhSaved.HighestDifficultyCleared}, unlocked={vhSaved.HighestDifficultyUnlocked}).");
+    vhDirector.Release(vhBridge);
+}
+
+static void BossCutInStateLifecycleAndSandboxPublishing()
+{
+    using var dir = new TestDirectory();
+    var game = new FakeBridge
+    {
+        InQuest = false, IsTraining = true, Ready = true, NaturalKills = false, HoldBosses = true, Attack = 8000,
+        PlayerPosition = new Vector3(2f, 12.5f, 12f), TrainingDummyPosition = new Vector3(4f, 12.5f, 16f)
+    };
+    var director = new RunDirector(dir.Path, new SurvivorSettings(1800, 24, 12, 42), _ => { });
+    HudState TickTrain(TrainingCommand? tc = null, HudCommand? hc = null)
+    {
+        game.Advance();
+        try
+        {
+            return director.Tick(game, 0.1, hc, upgradeUiAvailable: true, trainingCommand: tc);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException(
+                $"TickTrain({tc?.Kind}) failed: paused={game.Paused}, combatAllowed={game.Frame.CombatAllowed}, " +
+                $"blockCombat={game.BlockCombat}, permDef={game.PermanentDefeat}, tsActive={game.TrainingSandboxActive}", ex);
+        }
+    }
+
+    var idle = TickTrain();
+    Check(idle.BossCutIn is null, "Training sandbox idle HUD started with a BossCutIn.");
+    var enabled = TickTrain(new TrainingCommand(TrainingCommandKind.Enable));
+    Check(enabled.BossCutIn is null, "Freshly enabled sandbox had a BossCutIn.");
+    for (int i = 0; i < 20 && game.Paused; i++)
+        enabled = enabled.Cards.Length > 0
+            ? TickTrain(hc: new HudCommand(enabled.OfferId, HudAction.Select, 0))
+            : TickTrain();
+    Check(!game.Paused && game.Frame.CombatAllowed && game.TrainingSandboxActive,
+        $"Sandbox not ready for spawn: paused={game.Paused}, combatAllowed={game.Frame.CombatAllowed}, active={enabled.Sandbox?.Active}, tsActive={game.TrainingSandboxActive}, inQuest={game.InQuest}, isTraining={game.IsTraining}, ready={game.Ready}, blockCombat={game.BlockCombat}, permDef={game.PermanentDefeat}");
+    int arrivalsBefore = game.UiSounds.Count(s => s == UiCue.BossArrival);
+    var first = TickTrain(new TrainingCommand(TrainingCommandKind.SpawnBoss, 0x0500));
+    Check(first.BossCutIn is { Id: 1, Model: 0x0500, PartnerModel: 0, PartnerName: null, Level: 200, SlotCount: 7 } &&
+          first.BossCutIn.Name == Encounters.BossName(0x0500) &&
+          game.UiSounds.Count(s => s == UiCue.BossArrival) == arrivalsBefore + 1 &&
+          !first.Banner.Contains("BOSS APPROACHING", StringComparison.Ordinal),
+        $"Sandbox SpawnBoss did not publish cut-in state + BossArrival sound (got {first.BossCutIn}).");
+    for (int i = 0; i < 5; i++) first = TickTrain();
+    Check(first.BossCutIn is { Id: 1, Model: 0x0500 }, "Sandbox BossCutIn did not persist for the session.");
+    var second = TickTrain(new TrainingCommand(TrainingCommandKind.SpawnBoss, 0x1700));
+    Check(second.BossCutIn is { Id: 2, Model: 0x1700 } && second.BossCutIn.Name == Encounters.BossName(0x1700),
+        $"Second sandbox SpawnBoss did not increment cut-in Id (got {second.BossCutIn}).");
+    director.Release(game);
+}
+
+static void TranscendentBlueIoExplosionTimingAndLimitFallback()
+{
+    // 1. Base form: no Logos Echo explosion.
+    var baseGame = new FakeBridge { NaturalKills = false, HoldBosses = true, Attack = 1 };
+    var basePos = baseGame.Frame.PlayerPosition + new Vector3(8f, 0f, 0f);
+    baseGame.Spawn(1, 0x0500, basePos, 250, 1000f, out _);
+    baseGame.Advance();
+    Check(baseGame.Spawn(1, 0x0500, basePos, 250, 1000f, out var baseEnemy) == SpawnStatus.Spawned, "Base test enemy did not spawn.");
+    LiveEnemy[] baseLive = [new(baseEnemy, basePos)];
+    var baseSched = new SpellScheduler(8) { AutoCastEnabled = false };
+    var baseProg = new Progression(new RunRandom(9), default);
+    baseProg.SetSpellSandbox(UpgradeId.ProtoBahamut, 5, evolved: false);
+    Check(baseSched.CastImmediate(baseGame, baseGame.Frame, baseProg, baseLive, UpgradeId.ProtoBahamut, tick: 1), "Base Proto Bahamut cast failed.");
+    for (int t = 2; t <= 60; t++) baseSched.Cast(baseGame, baseGame.Frame, baseProg, baseLive, t);
+    Check(baseGame.SpellEffects.All(e => e.Spell != MarkerKind.MasteryIoLogosEcho) &&
+          baseGame.SpellEffects.Any(e => e.Spell == MarkerKind.ProtoBahamut) && baseSched.Hits == 10,
+        "Base Proto Bahamut spawned Io Logos Echo or changed hit count.");
+
+    // 2. Evolved form: exactly 1 Logos Echo at beam site, 1 tick before burst, burst radius, sound on, +0 damage.
+    var evoGame = new FakeBridge { NaturalKills = false, HoldBosses = true, Attack = 1 };
+    var evoPos = evoGame.Frame.PlayerPosition + new Vector3(8f, 0f, 0f);
+    evoGame.Spawn(1, 0x0500, evoPos, 250, 1000f, out _);
+    evoGame.Advance();
+    Check(evoGame.Spawn(1, 0x0500, evoPos, 250, 1000f, out var evoEnemy) == SpawnStatus.Spawned, "Evolved test enemy did not spawn.");
+    LiveEnemy[] evoLive = [new(evoEnemy, evoPos)];
+    var evoSched = new SpellScheduler(8) { AutoCastEnabled = false };
+    var evoProg = new Progression(new RunRandom(9), default);
+    evoProg.SetSpellSandbox(UpgradeId.ProtoBahamut, 5, evolved: true);
+    Check(evoSched.CastImmediate(evoGame, evoGame.Frame, evoProg, evoLive, UpgradeId.ProtoBahamut, tick: 50), "Evolved Proto Bahamut cast failed.");
+    int beamIdx = evoGame.SpellEffects.FindIndex(e => e.Spell == MarkerKind.ProtoBahamutEvo);
+    Check(beamIdx >= 0, "Evolved Proto Bahamut beam marker missing.");
+    Vector3 beamPos = evoGame.EffectPositions[beamIdx];
+    float beamRadius = evoGame.SpellEffects[beamIdx].Radius;
+    int echoTick = -1, hitsAt82 = -1, hitsBefore83 = -1;
+    for (int t = 51; t <= 95; t++)
+    {
+        int echoBefore = evoGame.SpellEffects.Count(e => e.Spell == MarkerKind.MasteryIoLogosEcho);
+        evoSched.Cast(evoGame, evoGame.Frame, evoProg, evoLive, t);
+        int echoAfter = evoGame.SpellEffects.Count(e => e.Spell == MarkerKind.MasteryIoLogosEcho);
+        if (echoAfter != echoBefore)
+        {
+            Check(echoAfter - echoBefore == 1 && echoTick < 0, "More than one Logos Echo spawned for one cast.");
+            echoTick = t;
+        }
+        if (t == 82) hitsAt82 = evoSched.Hits;
+        if (t == 83) hitsBefore83 = hitsAt82;
+    }
+    int echoIndex = evoGame.SpellEffects.FindIndex(e => e.Spell == MarkerKind.MasteryIoLogosEcho);
+    Check(echoIndex >= 0 && echoTick == 82,
+        $"Logos Echo spawned at tick {echoTick} instead of one tick before the burst (82).");
+    Check(evoGame.EffectPositions[echoIndex] == beamPos &&
+          Math.Abs(evoGame.SpellEffects[echoIndex].Radius - beamRadius) < 1e-4f &&
+          evoGame.SpellSounds.Any(s => s.Kind == MarkerKind.MasteryIoLogosEcho && s.Position == beamPos),
+        "Logos Echo position, radius or sound did not match the beam site / burst.");
+    Check(evoSched.Hits == 10 && hitsBefore83 == hitsAt82,
+        $"Logos Echo added damage or burst did not land at tick 83 (total hits={evoSched.Hits}).");
+
+    // 3. Effect limit reached: fails quietly, no echo visual, cast damage still resolves.
+    var limGame = new FakeBridge { NaturalKills = false, HoldBosses = true, Attack = 1 };
+    var limPos = limGame.Frame.PlayerPosition + new Vector3(8f, 0f, 0f);
+    limGame.Spawn(1, 0x0500, limPos, 250, 1000f, out _);
+    limGame.Advance();
+    Check(limGame.Spawn(1, 0x0500, limPos, 250, 1000f, out var limEnemy) == SpawnStatus.Spawned, "Limit test enemy did not spawn.");
+    LiveEnemy[] limLive = [new(limEnemy, limPos)];
+    var limSched = new SpellScheduler(8) { AutoCastEnabled = false };
+    var limProg = new Progression(new RunRandom(11), default);
+    limProg.SetSpellSandbox(UpgradeId.ProtoBahamut, 5, evolved: true);
+    limGame.EffectLimitReached = true;
+    Check(limSched.CastImmediate(limGame, limGame.Frame, limProg, limLive, UpgradeId.ProtoBahamut, tick: 5), "Limit-cast failed to launch.");
+    for (int t = 6; t <= 60; t++) limSched.Cast(limGame, limGame.Frame, limProg, limLive, t);
+    Check(limGame.SpellEffects.Count == 0 && limGame.SpellSounds.Count == 0 && limSched.Hits == 10,
+        $"Effect-limit Transcendent Blue did not fail quietly (effects={limGame.SpellEffects.Count}, hits={limSched.Hits}).");
+
+    // 4. Native presentation contract: em8401 #9040 bank mapping, 38 skip frames at 12x, and bank preload target id.
+    string modDllPath = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "bin", "Release", "net9.0", "gbfr.chaos.survivors.dll"));
+    Check(File.Exists(modDllPath), "Built mod DLL missing for Logos Echo native mapping check.");
+    var modAsm = System.Reflection.Assembly.LoadFrom(modDllPath);
+    const System.Reflection.BindingFlags AnyStatic = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+    var nb = modAsm.GetType("ChaosSurvivors.NativeBridge", throwOnError: true)!;
+    var mkType = modAsm.GetType("ChaosSurvivors.MarkerKind", throwOnError: true)!;
+    object markerEnum = Enum.Parse(mkType, nameof(MarkerKind.MasteryIoLogosEcho));
+    var mapMi = nb.GetMethod("TryMapMasterySkillVfx", AnyStatic)!;
+    object?[] mapArgs = [markerEnum, 0u, 0, 0.0];
+    bool mapped = (bool)mapMi.Invoke(null, mapArgs)!;
+    Check(mapped && (uint)mapArgs[1]! == 0x28401u && (int)mapArgs[2]! == 9040, "MasteryIoLogosEcho native mapping is not em8401 #9040.");
+    var profile = nb.GetMethod("MasteryVfxSpawnProfile", AnyStatic)!.Invoke(null, [markerEnum])!;
+    int skip = (int)profile.GetType().GetProperty("SkipFrames")!.GetValue(profile)!;
+    float rate = (float)nb.GetField("ChargeSkipPlaybackRate", AnyStatic)!.GetValue(null)!;
+    uint preloadBank = (uint)nb.GetField("ProtoBahamutExplosionBankObjectId", AnyStatic)!.GetValue(null)!;
+    Check(skip == 38 && Math.Abs(rate - 12f) < 1e-4f && preloadBank == 0x28401u,
+        $"Logos Echo skip/bank constants wrong (skip={skip}, rate={rate}, preload=0x{preloadBank:x}).");
 }
 
 internal sealed class TestDirectory : IDisposable

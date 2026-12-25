@@ -272,14 +272,15 @@ internal sealed partial class SurvivorOverlay
                     Fade(InkSoft, rEase), Fade(right[i].Col, rEase), s);
         }
 
-        // Cleared difficulty + rewards multiplier badge (hidden on Standard).
-        if (summary.Difficulty != QuestDifficulty.Standard)
+        // Cleared difficulty + rewards multiplier badge (hidden on a Standard full run).
+        if (summary.Difficulty != QuestDifficulty.Standard || summary.Hyper)
         {
             float diffAlpha = EaseOutCubic(Math.Clamp((elapsed - 0.55f) / 0.28f, 0f, 1f));
             if (diffAlpha > 0.01f)
             {
                 var diffSpec = DifficultyCatalog.Get(summary.Difficulty);
                 string diffText = $"{diffSpec.Name.ToUpperInvariant()}  ·  {summary.RewardsMultiplier:0.##}x REWARDS";
+                if (summary.Hyper) diffText = $"HYPER  ·  {diffSpec.Name.ToUpperInvariant()}  ·  {summary.RewardsMultiplier * HyperMode.GoldMultiplier:0.##}x GOLD";
                 float tagW = MeasureHexTag(diffText, s);
                 float tagH = Font.Caption * s + 10f * s;
                 var tagPos = new Vector2(midX - tagW * 0.5f, min.Y + 482f * s);

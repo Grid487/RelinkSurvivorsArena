@@ -45,6 +45,8 @@ internal sealed class TrainingSandbox
     private readonly Func<int> _newRequest;
     private readonly Action<string> _log;
     private readonly List<SandboxActor> _spawned = new(MaxSandboxMobs);
+    private int _bossCutInId;
+    private BossCutInState? _bossCutIn;
     private readonly List<PendingMob> _pendingSpawns = new(16);
     private readonly List<LiveEnemy> _live = new(MaxSandboxMobs + 1);
     private readonly List<DefeatedEnemy> _deaths = new(16);
@@ -52,6 +54,7 @@ internal sealed class TrainingSandbox
     private readonly Queue<TreasureCeremony> _treasureQueue = new();
     private readonly RuneLoadout _runes = new() { FreeSandboxShop = true };
     private readonly SkillMasteryLoadout _masteries = new() { FreeSandboxShop = true };
+    private OwnedVfxWarmupTracker _vfxWarmup;
     private readonly ShopSession _forgeReveal = new(); // F5: unlimited decision time, same skippable reveal
     private readonly RolanState _rolan = new() { FreeSandboxShop = true };
     private readonly CombatEvent[] _combatEventBuffer = new CombatEvent[64];
@@ -88,6 +91,7 @@ internal sealed class TrainingSandbox
     private int _treasureCeremonyId = 10_000;
     private int _activeTicks;
     private int _defeated;
+    private int _sandboxBossesDefeated;
     private int _nextXpSfxTick;
     private long _sandboxGold;
     private double _carry;
@@ -156,6 +160,7 @@ internal sealed class TrainingSandbox
         _forgeReveal.Advance(elapsed, _rolan.HasPendingRoll);
         bool wasPaused = _pauseOwned;
         UpdateModals(game, hudCommand, overlayUiAvailable, frame.CombatAllowed);
+        _vfxWarmup.Sync(game, frame, _progression, _runes, _masteries, _rolan);
 
         if (frame.Ready && frame.CombatAllowed && !wasPaused && !_pauseOwned && !_briefingOpen)
         {
@@ -170,6 +175,7 @@ internal sealed class TrainingSandbox
                 if (_pauseOwned || _briefingOpen)
                     break;
             }
+            _vfxWarmup.Sync(game, frame, _progression, _runes, _masteries, _rolan);
         }
 
         return BuildActiveHud(game, frame);
@@ -191,11 +197,13 @@ internal sealed class TrainingSandbox
         _activeTreasure = null;
         _treasureQueue.Clear();
         _spawned.Clear();
+        _bossCutIn = null;
         _pendingSpawns.Clear();
         _live.Clear();
         _deaths.Clear();
         _activeTicks = 0;
         _defeated = 0;
+        _sandboxBossesDefeated = 0;
         _nextXpSfxTick = 0;
         _sandboxGold = 0;
         _carry = 0;
@@ -217,6 +225,8 @@ internal sealed class TrainingSandbox
         _runes.FreeSandboxShop = true;
         _masteries.Reset();
         _masteries.FreeSandboxShop = true;
+        _vfxWarmup.Reset();
+        _vfxWarmup.Sync(game, game.Frame, _progression, _runes, _masteries, _rolan);
         _statusNote = "Training has started. Pick a tab and try something.";
         _log("training sandbox enabled (isolated from MetaProfile & Rupies)");
         return true;
@@ -253,6 +263,7 @@ internal sealed class TrainingSandbox
         _runes.Reset();
         _masteries.ClearAllNativeStatuses(game);
         _masteries.Reset();
+        _vfxWarmup.Reset();
         _statusNote = "Training has ended.";
         _log("training sandbox disabled");
     }
@@ -307,6 +318,7 @@ internal sealed class TrainingSandbox
                     }
                     else
                     {
+                        game.WarmupAttackVfx(id);
                         bool cast = spells.CastImmediate(game, frame, progression, CollectionsMarshal.AsSpan(_live), id, Math.Max(1, _activeTicks));
                         game.PlayUiSound(cast ? UiCue.Confirm : SfxRefused);
                         string name = progression.Evolved(id) ? Progression.GetEvolutionName(id) : Progression.GetDisplayName(id);
@@ -453,6 +465,8 @@ internal sealed class TrainingSandbox
                 int modelId = cmd.ParamA > 0 ? cmd.ParamA : TestBosses[0].ModelId;
                 int queued = QueueSandboxMobs(game, frame, 1, bossModelId: modelId);
                 game.PlayUiSound(queued > 0 ? UiCue.BossArrival : SfxRefused);
+                if (queued > 0)
+                    _bossCutIn = new BossCutInState(++_bossCutInId, modelId, Encounters.BossName(modelId), 0, null, 200, 0, Encounters.BossSlotCount);
                 _statusNote = queued > 0
                     ? $"Spawning {Encounters.BossName(modelId)} (Lv.200) on the deck."
                     : $"Could not spawn {Encounters.BossName(modelId)} (cap reached or position unavailable).";
@@ -662,8 +676,12 @@ internal sealed class TrainingSandbox
             _defeated++;
             pickups.DropGem(dead.Position, dead.BossSlot > 0 ? 60 : 14, game, _activeTicks);
             if (dead.BossSlot > 0)
+            {
+                _sandboxBossesDefeated++;
                 pickups.DropTreasure(dead.Position, 40, game, _activeTicks);
+            }
         }
+        progression.BossesDefeated = _sandboxBossesDefeated;
 
         StepSierokarte(game, frame, overlayUiAvailable);
         StepHistoriath(game, frame, overlayUiAvailable);
@@ -1044,7 +1062,7 @@ internal sealed class TrainingSandbox
 
     private int QueueSandboxMobs(IGameBridge game, GameFrame frame, int count, int bossModelId)
     {
-        if (!Encounters.ValidPosition(frame.PlayerPosition)) return 0;
+        if (!frame.CombatAllowed || _pauseOwned || !Encounters.ValidPosition(frame.PlayerPosition)) return 0;
         int slotsFree = MaxSandboxMobs - (_spawned.Count + _pendingSpawns.Count);
         if (slotsFree <= 0) return 0;
         int toQueue = Math.Min(count, slotsFree);
@@ -1209,7 +1227,9 @@ internal sealed class TrainingSandbox
                 StatusNote: _statusNote),
             NativeMsp: frame.NativeMsp,
             HasNativeMsp: frame.HasNativeMsp,
-            CustomMasteryStatuses: _masteries.BuildCustomMasteryStatuses(frame, _activeTicks));
+            CustomMasteryStatuses: _masteries.BuildCustomMasteryStatuses(frame, _activeTicks),
+            NativeHudHidden: frame.NativeMenuOpen,
+            BossCutIn: _bossCutIn);
 
     private HudState BuildActiveHud(IGameBridge game, GameFrame frame)
     {
@@ -1341,6 +1361,8 @@ internal sealed class TrainingSandbox
                     messageKind: _rolanShopMessageKind) with { ShopRollRevealProgress = _forgeReveal.RevealProgress, ShopRollReveal = _forgeReveal.RevealPlan }
                 : null,
             PartyShieldFractions: _rolan.SnapshotShieldFractions(Math.Max(1, frame.PartyCount)),
-            LeaderShieldFraction: _rolan.GetShieldFraction(0));
+            LeaderShieldFraction: _rolan.GetShieldFraction(0),
+            NativeHudHidden: frame.NativeMenuOpen,
+            BossCutIn: _bossCutIn);
     }
 }

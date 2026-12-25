@@ -10,8 +10,6 @@ internal sealed unsafe partial class NativeBridge
 {
     private const int AllocationCap = 400;
     private const int PendingCap = 48;
-    private const int MaxLoadsPerFrame = 8;
-    private const int MaxCreatesPerFrame = 6;
     private const int MaxRetirementsPerFrame = 20;
     private const int MaxStrayDeadCleanupsPerSweep = 48;
     private const int MaxEffectCreatesPerFrame = 4;
@@ -48,6 +46,7 @@ internal sealed unsafe partial class NativeBridge
     private const int ResonanceRingEvoEffect = 4014;     // 0xfae: Pyet-A quicker expanding ring shockwave
     // Seven verified character/boss skill banks powering all 13 distinct Rune VFX (zero core chain-burst reuse):
     private const uint RuneGranObjectId = 0x10000;       // pl0000 (Gran): #5200 Phalanx Barrier Shield
+    private const uint ProtoBahamutExplosionBankObjectId = 0x28401; // em8401: #9040 Logos Echo explosion (Transcendent Blue burst)
     private const uint RuneIoObjectId = 0x10400;         // pl0400 (Io): #5023 Fire Explosion, #5010 Lightning, #512 Stargaze III
     private const uint RuneIdObjectId = 0x11900;         // pl1900 (Id): #5540 Umbral Counter Burst Lv2, #5555 Godmight Burst Lv3 Super
     private const uint RuneSandalphonObjectId = 0x12100; // pl2100 (Sandalphon): #5502 Archangel Supernova Explosion
@@ -80,10 +79,6 @@ internal sealed unsafe partial class NativeBridge
     private const uint MasteryQuakadileObjectId = 0x20500; // em0500
     private const uint MasteryVulkanBollaObjectId = 0x27100; // em7100
     private const int MaxActiveEffects = 64;
-    private const int OpeningWaveReadyCount = 4;
-    private const double SecondaryPreloadFallbackSeconds = 4.0;
-    private const int MaxSkillVfxPreloadsPerTick = 2;
-    private const int SkillVfxPreloadIntervalFrames = 4;
     private const uint TreasureChestObjectId = 0x0f5101; // ba5101_Gold (Quest-completion golden treasure chest)
     private const int MaxPhysicalChests = 32;
     private const int MaxChestCreatesPerFrame = 3;
@@ -93,17 +88,17 @@ internal sealed unsafe partial class NativeBridge
     private nint _phantomAsset;
     private nint _worldAsset;
     private nint _treasureChestAsset;
+    private int _lapideLoadAttempts, _phantomLoadAttempts, _worldLoadAttempts, _treasureChestLoadAttempts;
     private bool _lapideLoadAttempted, _lapideMissingLogged, _lapideSpawnLogged, _lapideLandingLogged, _elemSpawnLogged;
     private bool _phantomLoadAttempted, _phantomMissingLogged, _phantomSpawnLogged, _phantomEndingLogged;
     private bool _worldLoadAttempted, _worldMissingLogged, _worldSpawnLogged, _worldEndingLogged;
     private bool _treasureChestLoadAttempted, _treasureChestSpawnLogged, _treasureChestOpenLogged;
     private bool _runeSkillVfxLogged, _masterySkillVfxLogged;
 
-    private sealed class SkillVfxBankSlot(uint objectId, string code, HeroMasteryKit? owner = null)
+    private sealed class SkillVfxBankSlot(uint objectId, string code)
     {
         public readonly uint ObjectId = objectId;
         public readonly string Code = code;
-        public readonly HeroMasteryKit? Owner = owner;
         public nint Asset;
         public bool LoadAttempted;
         public int LoadAttempts;
@@ -145,22 +140,18 @@ internal sealed unsafe partial class NativeBridge
         new(MasteryRadisObjectId, "em1805"),
         new(MasteryQuakadileObjectId, "em0500"),
         new(MasteryVulkanBollaObjectId, "em7100"),
-        new(0x10700, "pl0700", HeroMasteryKit.Ferry),
-        new(0x11700, "pl1700", HeroMasteryKit.Vaseraga),
+        new(0x10700, "pl0700"),
+        new(0x11700, "pl1700"),
         new(0x21806, "em1806"),
-        new(0x27310, "em7310", HeroMasteryKit.Vaseraga),
-        new(0x28000, "em8000", HeroMasteryKit.Seofon),
-        new(0x28100, "em8100", HeroMasteryKit.Tweyen),
-        new(0x20103, "em0103", HeroMasteryKit.Tweyen),
-        new(0x28300, "em8300", HeroMasteryKit.Fediel),
-        new(0x22300, "em2300", HeroMasteryKit.Id),
+        new(0x27310, "em7310"),
+        new(0x28100, "em8100"),
+        new(0x20103, "em0103"),
+        new(0x22300, "em2300"),
         new(0x12000, "pl2000"),
-        new(0x12300, "pl2300", HeroMasteryKit.Tweyen),
-        new(0x12500, "pl2500", HeroMasteryKit.Maglielle),
-        new(0x12600, "pl2600", HeroMasteryKit.Beatrix),
-        new(0x12800, "pl2800", HeroMasteryKit.Fraux),
+        new(0x12500, "pl2500"),
+        new(0x12800, "pl2800"),
         new(0x10d0200u, "so0200"),
-        new(0x28401u, "em8401", HeroMasteryKit.Io),
+        new(0x28401u, "em8401"),
         new(0x10d0300u, "so0300"),
         new(0x10d0400u, "so0400"),
     ];
@@ -273,9 +264,15 @@ internal sealed unsafe partial class NativeBridge
     private bool _pruneSnapshotValid;
     private int _totalCreated, _totalRetired;
     private readonly nint[] _earlyMobPreloadAssets = new nint[Encounters.EarlyMobs.Length];
-    private bool _earlyMobPreloadStarted, _earlyMobPreloadReleased;
+    private readonly DeferredAssetReleaser _deferredAssetReleaser = new();
+    private readonly DemandedVfxBankQueue _vfxBankQueue = new();
+    private int _earlyMobPreloadIndex, _earlyMobPreloadCooldown;
+    private nint _activeWorldPropAsset;
+    private long _activeWorldPropStartedAt;
+    private long _trainingEnteredAt;
     private int _contextEnemiesCreated;
-    private int _skillVfxPreloadCooldown;
+    private bool _openingWaveLogged;
+    private int _slowPlacementLogs, _slowStageLogs;
     private int _latestWaveMobLevel = 240;
     private int _strayPromoted, _strayDeadCleaned, _lastEntityTableUsed, _lastEntityTableCapacity;
     private long _nextStrayLevelSweep;
@@ -555,108 +552,222 @@ internal sealed unsafe partial class NativeBridge
         return ticket;
     }
 
-    private bool SecondaryPreloadsAllowed() =>
-        _trainingActive ||
-        _contextEnemiesCreated >= OpeningWaveReadyCount ||
-        (_questReadyAt != 0 && Stopwatch.GetElapsedTime(_questReadyAt, Stopwatch.GetTimestamp()).TotalSeconds >= SecondaryPreloadFallbackSeconds);
-
-    private void PumpEarlyMobPreload()
+    public void WarmupAttackVfx(UpgradeId upgrade)
     {
-        if (_earlyMobPreloadReleased) return;
-        if (_contextEnemiesCreated >= OpeningWaveReadyCount)
+        if (!OnGameThread || !_symbols.SpellEffectsVerified || _ending) return;
+        foreach (var req in VfxWarmupPolicy.BanksForAttack(upgrade))
+            _vfxBankQueue.Enqueue(req);
+    }
+
+    public void WarmupRuneVfx(RuneId rune)
+    {
+        if (!OnGameThread || !_symbols.SpellEffectsVerified || _ending) return;
+        uint bankId = VfxWarmupPolicy.BankObjectIdForRune(rune);
+        if (bankId != 0)
+            _vfxBankQueue.Enqueue(VfxWarmupPolicy.RequestForBankId(bankId));
+    }
+
+    public void WarmupMasteryVfx(HeroMasteryKit kit)
+    {
+        if (!OnGameThread || !_symbols.SpellEffectsVerified || _ending) return;
+        foreach (uint bankId in VfxWarmupPolicy.BankObjectIdsForMasteryKit(kit))
+            _vfxBankQueue.Enqueue(VfxWarmupPolicy.RequestForBankId(bankId));
+    }
+
+    public void WarmupVfxBank(uint objectId)
+    {
+        if (!OnGameThread || !_symbols.SpellEffectsVerified || _ending || objectId == 0) return;
+        _vfxBankQueue.Enqueue(VfxWarmupPolicy.RequestForBankId(objectId));
+    }
+
+    private void ReleaseAssetDirect(nint asset)
+    {
+        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
+            ((delegate* unmanaged<nint, void>)release)(asset);
+    }
+
+    private void ReleaseAssetSafely(nint asset, bool allowBlocking = false, string? invalidVtableLabel = null)
+    {
+        if (asset == 0) return;
+        if (!TryAssetSlots(asset, out _, out _))
         {
-            ReleaseEarlyMobPreloadAssets();
-            _earlyMobPreloadReleased = true;
+            if (invalidVtableLabel is not null)
+                _log($"{invalidVtableLabel} release refused: invalid asset vtable");
             return;
         }
-        if (_earlyMobPreloadStarted) return;
-        _earlyMobPreloadStarted = true;
-        var models = Encounters.EarlyMobs;
-        for (int i = 0; i < models.Length; i++)
+        _deferredAssetReleaser.ReleaseOrDefer(asset, IsAssetReady, ReleaseAssetDirect, allowBlocking);
+    }
+
+    private void PumpDeferredAssetReleases()
+    {
+        if (_deferredAssetReleaser.PendingCount == 0) return;
+        _deferredAssetReleaser.Pump(IsAssetReady, ReleaseAssetDirect, maxPerFrame: 2);
+    }
+
+    private void FlushDeferredAssetReleases()
+    {
+        if (_deferredAssetReleaser.PendingCount == 0) return;
+        _deferredAssetReleaser.FlushAll(ReleaseAssetDirect);
+    }
+
+    private bool CanStartBackgroundWorldPropPreload(WorldPropPreloadKind kind)
+    {
+        if (_paused) return false;
+        if (!_trainingActive && _earlyMobPreloadIndex < Encounters.EarlyMobs.Length)
+            return false;
+        var now = Stopwatch.GetTimestamp();
+        long anchor = _trainingActive ? _trainingEnteredAt : _questReadyAt;
+        if (anchor == 0) return false;
+        if (Stopwatch.GetElapsedTime(anchor, now).TotalSeconds < VfxWarmupPolicy.BackgroundPreloadDelaySeconds(kind))
+            return false;
+        if (_activeWorldPropAsset != 0)
         {
-            if (_earlyMobPreloadAssets[i] != 0) continue;
-            nint asset = 0;
-            ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, 0x20000u + (uint)models[i], 0);
-            _earlyMobPreloadAssets[i] = asset;
+            if (!IsAssetReady(_activeWorldPropAsset) &&
+                Stopwatch.GetElapsedTime(_activeWorldPropStartedAt, now).TotalSeconds < VfxWarmupPolicy.WorldPropInFlightTimeoutSeconds)
+                return false;
+            _activeWorldPropAsset = 0;
+            _activeWorldPropStartedAt = 0;
+        }
+        return true;
+    }
+
+    private void TrackWorldPropPreload(nint asset, bool trackBackground)
+    {
+        if (asset == 0 || IsAssetReady(asset)) return;
+        // Never let an explicit urgent prop spawn overwrite a still-loading background prop tracker.
+        if (!trackBackground && _activeWorldPropAsset != 0) return;
+        _activeWorldPropAsset = asset;
+        _activeWorldPropStartedAt = Stopwatch.GetTimestamp();
+    }
+
+    private void TryStartWorldPropLoad(uint objectId, ref nint assetField, ref bool loadAttempted, ref int loadAttempts, bool trackBackground)
+    {
+        if (loadAttempted) return;
+        if (assetField != 0)
+        {
+            loadAttempted = true;
+            return;
+        }
+        nint asset = 0;
+        ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, objectId, 0);
+        assetField = asset;
+        loadAttempts++;
+        if (asset != 0)
+        {
+            loadAttempted = true;
+            TrackWorldPropPreload(asset, trackBackground);
+        }
+        else if (loadAttempts >= 3)
+        {
+            loadAttempted = true;
         }
     }
 
-    private void ReleaseEarlyMobPreloadAssets()
+    private void ClearTrackedWorldProp(nint asset)
+    {
+        if (asset != 0 && _activeWorldPropAsset == asset)
+        {
+            _activeWorldPropAsset = 0;
+            _activeWorldPropStartedAt = 0;
+        }
+    }
+
+    private void PumpEarlyMobPreload()
+    {
+        var models = Encounters.EarlyMobs;
+        if (_earlyMobPreloadIndex >= models.Length) return;
+        if (_earlyMobPreloadCooldown > 0)
+        {
+            _earlyMobPreloadCooldown--;
+            return;
+        }
+        int idx = _earlyMobPreloadIndex++;
+        if (_earlyMobPreloadAssets[idx] == 0)
+        {
+            nint asset = 0;
+            ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, 0x20000u + (uint)models[idx], 0);
+            _earlyMobPreloadAssets[idx] = asset;
+        }
+        _earlyMobPreloadCooldown = Math.Max(0, VfxWarmupPolicy.EarlyMobPreloadIntervalFrames - 1);
+        // Once the 4 opening-burst mobs enter Relink's FIFO loader, queue the starter attack bank (Lapide)
+        // so it loads inside Staging even if a staging hitch compresses the countdown.
+        if (_earlyMobPreloadIndex >= VfxWarmupPolicy.EarlyMobHeadStartCount && _symbols.SpellEffectsVerified)
+            _vfxBankQueue.Enqueue(new VfxBankRequest(LapideObjectId, VfxBankChannel.SpecialLapide));
+    }
+
+    private void ReleaseEarlyMobPreloadAssets(bool allowBlocking = false)
     {
         for (int i = 0; i < _earlyMobPreloadAssets.Length; i++)
         {
             var asset = _earlyMobPreloadAssets[i];
             _earlyMobPreloadAssets[i] = 0;
-            if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(asset);
+            ReleaseAssetSafely(asset, allowBlocking);
         }
     }
 
-    private bool PartyHasKit(HeroMasteryKit kit)
+    private void PumpDemandedVfxBanks()
     {
-        if (Frame.PartyMembers is not { } members) return false;
-        foreach (var member in members)
-            if (SkillMasteryCatalog.ResolveKit(member.HeroObjectId) == kit) return true;
-        return false;
+        if (!_symbols.SpellEffectsVerified || !CanCreateObject()) return;
+        if (!_trainingActive && _earlyMobPreloadIndex < VfxWarmupPolicy.EarlyMobHeadStartCount) return;
+        _vfxBankQueue.Pump(Stopwatch.GetTimestamp(), Stopwatch.Frequency, IsVfxBankRequestReady, StartVfxBankRequest);
+    }
+
+    private bool IsVfxBankRequestReady(VfxBankRequest req) => req.Channel switch
+    {
+        VfxBankChannel.SpecialLapide => IsAssetReady(_lapideAsset),
+        VfxBankChannel.SpecialPhantom => IsAssetReady(_phantomAsset),
+        VfxBankChannel.SpecialWorld => IsAssetReady(_worldAsset),
+        VfxBankChannel.SkillSlot => FindSkillVfxBank(req.ObjectId) is { Asset: var a } && IsAssetReady(a),
+        _ => true
+    };
+
+    private VfxBankStartOutcome StartSpecialVfxBank(uint objectId, ref nint assetField, ref bool attempted, ref int attempts)
+    {
+        if (assetField != 0)
+            return IsAssetReady(assetField) ? VfxBankStartOutcome.AlreadyReady : VfxBankStartOutcome.Started;
+        if (attempted) return VfxBankStartOutcome.Failed;
+        nint asset = 0;
+        ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, objectId, 0);
+        assetField = asset;
+        attempts++;
+        if (asset != 0)
+        {
+            attempted = true;
+            return IsAssetReady(asset) ? VfxBankStartOutcome.AlreadyReady : VfxBankStartOutcome.Started;
+        }
+        if (attempts >= 3)
+        {
+            attempted = true;
+            return VfxBankStartOutcome.Failed;
+        }
+        return VfxBankStartOutcome.RetryLater;
+    }
+
+    private VfxBankStartOutcome StartVfxBankRequest(VfxBankRequest req) => req.Channel switch
+    {
+        VfxBankChannel.SpecialLapide => StartSpecialVfxBank(LapideObjectId, ref _lapideAsset, ref _lapideLoadAttempted, ref _lapideLoadAttempts),
+        VfxBankChannel.SpecialPhantom => StartSpecialVfxBank(PhantomFlurryObjectId, ref _phantomAsset, ref _phantomLoadAttempted, ref _phantomLoadAttempts),
+        VfxBankChannel.SpecialWorld => StartSpecialVfxBank(WorldSphereObjectId, ref _worldAsset, ref _worldLoadAttempted, ref _worldLoadAttempts),
+        VfxBankChannel.SkillSlot => StartSkillSlotVfxBank(req.ObjectId),
+        _ => VfxBankStartOutcome.Failed
+    };
+
+    private VfxBankStartOutcome StartSkillSlotVfxBank(uint objectId)
+    {
+        var slot = FindSkillVfxBank(objectId);
+        if (slot is null) return VfxBankStartOutcome.Failed;
+        if (slot.Asset != 0)
+            return IsAssetReady(slot.Asset) ? VfxBankStartOutcome.AlreadyReady : VfxBankStartOutcome.Started;
+        if (slot.LoadAttempted) return VfxBankStartOutcome.Failed;
+        RequestSkillVfxBank(slot);
+        if (slot.Asset != 0)
+            return IsAssetReady(slot.Asset) ? VfxBankStartOutcome.AlreadyReady : VfxBankStartOutcome.Started;
+        return slot.LoadAttempted ? VfxBankStartOutcome.Failed : VfxBankStartOutcome.RetryLater;
     }
 
     private void PumpPendingEffects()
     {
         if (!_symbols.SpellEffectsVerified || !CanCreateObject()) return;
-        // Let the 9 lightweight early mob models enqueue first so the opening wave spawns immediately
-        // instead of stalling for ~5s behind 50+ hero/boss VFX archives in Relink's FIFO asset loader.
-        if (!_lapideLoadAttempted && (_earlyMobPreloadStarted || _trainingActive))
-        {
-            _lapideLoadAttempted = true;
-            if (_lapideAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, LapideObjectId, 0);
-                _lapideAsset = asset;
-            }
-        }
-        if (SecondaryPreloadsAllowed())
-        {
-            if (!_phantomLoadAttempted)
-            {
-                _phantomLoadAttempted = true;
-                if (_phantomAsset == 0)
-                {
-                    nint asset = 0;
-                    ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, PhantomFlurryObjectId, 0);
-                    _phantomAsset = asset;
-                }
-            }
-            if (!_worldLoadAttempted)
-            {
-                _worldLoadAttempted = true;
-                if (_worldAsset == 0)
-                {
-                    nint asset = 0;
-                    ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, WorldSphereObjectId, 0);
-                    _worldAsset = asset;
-                }
-            }
-            if (_skillVfxPreloadCooldown > 0)
-            {
-                _skillVfxPreloadCooldown--;
-            }
-            else
-            {
-                int started = 0;
-                for (int b = 0; b < _skillVfxBanks.Length && started < MaxSkillVfxPreloadsPerTick; b++)
-                {
-                    var slot = _skillVfxBanks[b];
-                    if (!slot.LoadAttempted && (slot.Owner is null || PartyHasKit(slot.Owner.Value)))
-                    {
-                        RequestSkillVfxBank(slot);
-                        started++;
-                    }
-                }
-                if (started > 0)
-                    _skillVfxPreloadCooldown = SkillVfxPreloadIntervalFrames;
-            }
-        }
         _pendingEffects.Pump(Math.Min(MaxEffectCreatesPerFrame, MaxActiveEffects - _activeEffects.Count), Stopwatch.GetTimestamp());
     }
 
@@ -672,14 +783,43 @@ internal sealed unsafe partial class NativeBridge
 
     private bool WaitingForSpellBank(PendingEffect effect)
     {
-        // Only these two casts require a specific bank. Other casts already have a fallback.
-        nint bank = effect.Spell switch
+        // Only Lapide and GatekeeperSpin require a specific bank in live runs; other casts have an elemental fallback.
+        if (effect.Spell == MarkerKind.Lapide)
         {
-            MarkerKind.Lapide => _lapideAsset,
-            MarkerKind.GatekeeperSpin => FindSkillVfxBank(GatekeeperObjectId)?.Asset ?? 0,
-            _ => 0
-        };
-        return bank != 0 && !IsAssetReady(bank);
+            var req = new VfxBankRequest(LapideObjectId, VfxBankChannel.SpecialLapide);
+            if (_lapideAsset == 0 && !_lapideLoadAttempted)
+                _vfxBankQueue.Enqueue(req);
+            return (_lapideAsset != 0 && !IsAssetReady(_lapideAsset)) || _vfxBankQueue.IsPendingOrLoading(req);
+        }
+        if (effect.Spell == MarkerKind.GatekeeperSpin)
+        {
+            var req = new VfxBankRequest(GatekeeperObjectId, VfxBankChannel.SkillSlot);
+            var slot = FindSkillVfxBank(GatekeeperObjectId);
+            if (slot is not null && slot.Asset == 0 && !slot.LoadAttempted)
+                _vfxBankQueue.Enqueue(req);
+            nint bank = slot?.Asset ?? 0;
+            return (bank != 0 && !IsAssetReady(bank)) || _vfxBankQueue.IsPendingOrLoading(req);
+        }
+        // In Training Sandbox, hold immediate CAST preview clicks briefly while their demanded bank loads
+        // so clicking CAST on an unowned spell shows its real VFX on click #1 instead of an elemental fallback.
+        if (_trainingActive && effect.CustomBankObjectId == 0)
+        {
+            uint bankId = effect.Spell switch
+            {
+                MarkerKind.PhantomFlurry => PhantomFlurryObjectId,
+                MarkerKind.WorldSphere or MarkerKind.EventHorizon or MarkerKind.PrismFracture or MarkerKind.Stormcaller => WorldSphereObjectId,
+                MarkerKind.ResonanceRing => MasteryPyetAObjectId,
+                MarkerKind.ProtoBahamut => VfxWarmupPolicy.ProtoBahamutBankId,
+                MarkerKind.ProtoBahamutEvo => VfxWarmupPolicy.ProtoBahamutEvoBankId,
+                _ => 0u
+            };
+            if (bankId != 0)
+            {
+                var req = VfxWarmupPolicy.RequestForBankId(bankId);
+                return !IsVfxBankRequestReady(req) && _vfxBankQueue.IsPendingOrLoading(req);
+            }
+        }
+        return false;
     }
 
     private void RequestSkillVfxBank(SkillVfxBankSlot slot)
@@ -699,12 +839,14 @@ internal sealed unsafe partial class NativeBridge
             slot.LoadAttempted = true;
     }
 
-    private void ClearPendingEffects()
+    private void ClearPendingEffects(bool allowBlocking = false)
     {
         _pendingEffects.Clear();
+        _vfxBankQueue.Reset();
         _effectFullLogged = _dummyDispatchLogged = _enemyDamageLogged = false;
         ResetFrozenTimerState();
         // The native effect may still refer to the bank until its owning anchor is gone.
+        _lapideLoadAttempts = _phantomLoadAttempts = _worldLoadAttempts = 0;
         _lapideLoadAttempted = _lapideMissingLogged = _lapideSpawnLogged = _lapideLandingLogged = _elemSpawnLogged = false;
         _phantomLoadAttempted = _phantomMissingLogged = _phantomSpawnLogged = _phantomEndingLogged = false;
         _worldLoadAttempted = _worldMissingLogged = _worldSpawnLogged = _worldEndingLogged = false;
@@ -714,15 +856,15 @@ internal sealed unsafe partial class NativeBridge
             _skillVfxBanks[b].LoadAttempted = _skillVfxBanks[b].MissingLogged = false;
             _skillVfxBanks[b].LoadAttempts = 0;
         }
-        ReleaseLapideAssetWhenIdle();
-        ReleasePhantomAssetWhenIdle();
-        ReleaseWorldAssetWhenIdle();
-        ReleaseSkillVfxBankAssetsWhenIdle();
+        ReleaseLapideAssetWhenIdle(allowBlocking);
+        ReleasePhantomAssetWhenIdle(allowBlocking);
+        ReleaseWorldAssetWhenIdle(allowBlocking);
+        ReleaseSkillVfxBankAssetsWhenIdle(allowBlocking);
         ReleaseGatekeeperSoundBankWhenIdle();
         ReleaseMasterySoundBanksWhenIdle();
     }
 
-    private void ReleaseSkillVfxBankAssetsWhenIdle()
+    private void ReleaseSkillVfxBankAssetsWhenIdle(bool allowBlocking = false)
     {
         for (int b = 0; b < _skillVfxBanks.Length; b++)
         {
@@ -732,10 +874,7 @@ internal sealed unsafe partial class NativeBridge
                 continue;
             var asset = slot.Asset;
             slot.Asset = 0;
-            if (TryAssetSlots(asset, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(asset);
-            else
-                _log($"Skill VFX bank {slot.Code} release refused: invalid asset vtable");
+            ReleaseAssetSafely(asset, allowBlocking, $"Skill VFX bank {slot.Code}");
         }
     }
 
@@ -944,35 +1083,29 @@ internal sealed unsafe partial class NativeBridge
         (bankObjectId == GatekeeperObjectId && effectId is 29 or 30) ||
         bankObjectId == MasteryEugenObjectId && effectId == 1051;
 
-    private void ReleaseLapideAssetWhenIdle()
+    private void ReleaseLapideAssetWhenIdle(bool allowBlocking = false)
     {
         // Unknown entity-table state is not proof that a bank consumer has died.
         if (_activeEffects.Any(e => e.UsesLapideBank && !ConfirmedEffectDead(e.Handle))) return;
         var asset = _lapideAsset;
         _lapideAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
-        else if (asset != 0) _log("Lapide asset release refused: invalid asset vtable");
+        ReleaseAssetSafely(asset, allowBlocking, "Lapide asset");
     }
 
-    private void ReleasePhantomAssetWhenIdle()
+    private void ReleasePhantomAssetWhenIdle(bool allowBlocking = false)
     {
         if (_activeEffects.Any(e => e.UsesPhantomBank && !ConfirmedEffectDead(e.Handle))) return;
         var asset = _phantomAsset;
         _phantomAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
-        else if (asset != 0) _log("Phantom Flurry (so4a00) asset release refused: invalid asset vtable");
+        ReleaseAssetSafely(asset, allowBlocking, "Phantom Flurry (so4a00) asset");
     }
 
-    private void ReleaseWorldAssetWhenIdle()
+    private void ReleaseWorldAssetWhenIdle(bool allowBlocking = false)
     {
         if (_activeEffects.Any(e => e.UsesWorldBank && !ConfirmedEffectDead(e.Handle))) return;
         var asset = _worldAsset;
         _worldAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
-        else if (asset != 0) _log("World Sphere (em8300) asset release refused: invalid asset vtable");
+        ReleaseAssetSafely(asset, allowBlocking, "World Sphere (em8300) asset");
     }
 
     private bool IsAssetReady(nint asset) =>
@@ -995,6 +1128,14 @@ internal sealed unsafe partial class NativeBridge
             bool stormcaller = !isCustom && effect.Spell == MarkerKind.Stormcaller;
             bool resonanceRing = !isCustom && effect.Spell == MarkerKind.ResonanceRing;
             bool protoBahamut = !isCustom && effect.Spell is MarkerKind.ProtoBahamut or MarkerKind.ProtoBahamutEvo;
+            if (!isCustom && effect.Spell == MarkerKind.ProtoBahamutEvo)
+            {
+                // Request Io's explosion bank via the serialized demand queue before Transcendent Blue's burst needs it.
+                var echoBank = FindSkillVfxBank(ProtoBahamutExplosionBankObjectId);
+                if (echoBank is not null && echoBank.Asset == 0 && !echoBank.LoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(ProtoBahamutExplosionBankObjectId, VfxBankChannel.SkillSlot));
+            }
+            bool usesLapideBank = lapide;
             bool usesPhantomBank = (isCustom && effect.CustomBankObjectId == PhantomFlurryObjectId);
             bool usesWorldBank = (isCustom && effect.CustomBankObjectId == WorldSphereObjectId);
             uint trackedRuneBankId = 0;
@@ -1018,6 +1159,8 @@ internal sealed unsafe partial class NativeBridge
             {
                 effectBank = LapideObjectId;
                 effectId = LapideSwordEffect;
+                if (_lapideAsset == 0 && !_lapideLoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(LapideObjectId, VfxBankChannel.SpecialLapide));
                 if (!IsAssetReady(_lapideAsset) || !HasEst(effectBank, effectId))
                 {
                     if (!_lapideMissingLogged) { _lapideMissingLogged = true; _log("em8000 native sword bank not ready; skipping substitute burst"); }
@@ -1026,6 +1169,8 @@ internal sealed unsafe partial class NativeBridge
             }
             else if (phantom)
             {
+                if (_phantomAsset == 0 && !_phantomLoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(PhantomFlurryObjectId, VfxBankChannel.SpecialPhantom));
                 int startEst = phantomEvolved ? PhantomTornadoStartEffect : PhantomGustStartEffect;
                 if (IsAssetReady(_phantomAsset) && HasEst(PhantomFlurryObjectId, startEst))
                 {
@@ -1045,6 +1190,8 @@ internal sealed unsafe partial class NativeBridge
             }
             else if (worldSphere)
             {
+                if (_worldAsset == 0 && !_worldLoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(WorldSphereObjectId, VfxBankChannel.SpecialWorld));
                 int startEst = worldEvolved ? WorldBubbleEvoStartEffect : WorldBubbleBaseStartEffect;
                 if (IsAssetReady(_worldAsset) && HasEst(WorldSphereObjectId, startEst))
                 {
@@ -1064,6 +1211,8 @@ internal sealed unsafe partial class NativeBridge
             }
             else if (eventHorizon)
             {
+                if (_worldAsset == 0 && !_worldLoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(WorldSphereObjectId, VfxBankChannel.SpecialWorld));
                 if (IsAssetReady(_worldAsset) && HasEst(WorldSphereObjectId, EventHorizonStartEffect))
                 {
                     effectBank = WorldSphereObjectId;
@@ -1082,6 +1231,8 @@ internal sealed unsafe partial class NativeBridge
             }
             else if (prismFracture)
             {
+                if (_worldAsset == 0 && !_worldLoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(WorldSphereObjectId, VfxBankChannel.SpecialWorld));
                 int shardEst = effect.Level >= 3 ? PrismShardsEvoEffect : PrismShardsBaseEffect;
                 if (IsAssetReady(_worldAsset) && HasEst(WorldSphereObjectId, shardEst))
                 {
@@ -1101,6 +1252,8 @@ internal sealed unsafe partial class NativeBridge
             }
             else if (stormcaller)
             {
+                if (_worldAsset == 0 && !_worldLoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(WorldSphereObjectId, VfxBankChannel.SpecialWorld));
                 int boltEst = effect.Level >= 3 ? StormBoltEvoEffect : effect.Level >= 2 ? StormBoltMedEffect : StormBoltSmallEffect;
                 if (IsAssetReady(_worldAsset) && HasEst(WorldSphereObjectId, boltEst))
                 {
@@ -1122,8 +1275,8 @@ internal sealed unsafe partial class NativeBridge
             {
                 int ringEst = effect.Level >= 3 ? ResonanceRingEvoEffect : ResonanceRingBaseEffect;
                 var bankSlot = FindSkillVfxBank(MasteryPyetAObjectId);
-                if (bankSlot is not null)
-                    RequestSkillVfxBank(bankSlot);
+                if (bankSlot is not null && bankSlot.Asset == 0 && !bankSlot.LoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(MasteryPyetAObjectId, VfxBankChannel.SkillSlot));
                 if (bankSlot is not null && IsAssetReady(bankSlot.Asset) && HasEst(MasteryPyetAObjectId, ringEst))
                 {
                     effectBank = MasteryPyetAObjectId;
@@ -1145,8 +1298,8 @@ internal sealed unsafe partial class NativeBridge
                 bool evo = effect.Spell == MarkerKind.ProtoBahamutEvo;
                 uint pbBank = evo ? 0x10d0400u : 0x10d0300u;
                 var bankSlot = FindSkillVfxBank(pbBank);
-                if (bankSlot is not null)
-                    RequestSkillVfxBank(bankSlot);
+                if (bankSlot is not null && bankSlot.Asset == 0 && !bankSlot.LoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(pbBank, VfxBankChannel.SkillSlot));
                 if (bankSlot is not null && IsAssetReady(bankSlot.Asset) && HasEst(pbBank, 9200))
                 {
                     effectBank = pbBank;
@@ -1165,6 +1318,8 @@ internal sealed unsafe partial class NativeBridge
                 effectBank = GatekeeperObjectId;
                 effectId = effect.Level == 2 ? 30 : 29;
                 var bankSlot = FindSkillVfxBank(effectBank)!;
+                if (bankSlot.Asset == 0 && !bankSlot.LoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(effectBank, VfxBankChannel.SkillSlot));
                 if (!IsAssetReady(bankSlot.Asset) || !HasEst(effectBank, effectId)) return;
                 trackedRuneBankId = effectBank;
                 runeVfxLifetime = 1.25;
@@ -1173,6 +1328,8 @@ internal sealed unsafe partial class NativeBridge
             else if (TryMapRuneSkillVfx(effect.Spell, out uint runeBankObjId, out int runeEstId, out double runeLife))
             {
                 var bankSlot = FindSkillVfxBank(runeBankObjId);
+                if (bankSlot is not null && bankSlot.Asset == 0 && !bankSlot.LoadAttempted)
+                    _vfxBankQueue.Enqueue(new VfxBankRequest(runeBankObjId, VfxBankChannel.SkillSlot));
                 if (bankSlot is not null && IsAssetReady(bankSlot.Asset) && HasEst(runeBankObjId, runeEstId))
                 {
                     effectBank = runeBankObjId;
@@ -1208,11 +1365,47 @@ internal sealed unsafe partial class NativeBridge
                         effectId = MapSpellVisual(effect.Spell).BaseBurstId + Math.Clamp(effect.Level, 1, 3) - 1;
                     }
                 }
+                else if (masteryBankObjId == LapideObjectId)
+                {
+                    if (_lapideAsset == 0 && !_lapideLoadAttempted)
+                        _vfxBankQueue.Enqueue(new VfxBankRequest(LapideObjectId, VfxBankChannel.SpecialLapide));
+                    if (IsAssetReady(_lapideAsset) && HasEst(LapideObjectId, masteryEstId))
+                    {
+                        effectBank = LapideObjectId;
+                        effectId = masteryEstId;
+                        usesLapideBank = true;
+                        isMasteryVfx = true;
+                        runeVfxLifetime = masteryLife;
+                    }
+                    else
+                    {
+                        effectBank = 0x7c0000u;
+                        effectId = MapSpellVisual(effect.Spell).BaseBurstId + Math.Clamp(effect.Level, 1, 3) - 1;
+                    }
+                }
+                else if (masteryBankObjId == WorldSphereObjectId)
+                {
+                    if (_worldAsset == 0 && !_worldLoadAttempted)
+                        _vfxBankQueue.Enqueue(new VfxBankRequest(WorldSphereObjectId, VfxBankChannel.SpecialWorld));
+                    if (IsAssetReady(_worldAsset) && HasEst(WorldSphereObjectId, masteryEstId))
+                    {
+                        effectBank = WorldSphereObjectId;
+                        effectId = masteryEstId;
+                        usesWorldBank = true;
+                        isMasteryVfx = true;
+                        runeVfxLifetime = masteryLife;
+                    }
+                    else
+                    {
+                        effectBank = 0x7c0000u;
+                        effectId = MapSpellVisual(effect.Spell).BaseBurstId + Math.Clamp(effect.Level, 1, 3) - 1;
+                    }
+                }
                 else
                 {
                     var bankSlot = FindSkillVfxBank(masteryBankObjId);
-                    if (bankSlot is not null)
-                        RequestSkillVfxBank(bankSlot);
+                    if (bankSlot is not null && bankSlot.Asset == 0 && !bankSlot.LoadAttempted)
+                        _vfxBankQueue.Enqueue(new VfxBankRequest(masteryBankObjId, VfxBankChannel.SkillSlot));
                     if (bankSlot is not null && IsAssetReady(bankSlot.Asset) && HasEst(masteryBankObjId, masteryEstId))
                     {
                         effectBank = masteryBankObjId;
@@ -1299,7 +1492,7 @@ internal sealed unsafe partial class NativeBridge
             // Register ownership before any native EST call.
             var active = new ActiveEffect(ActiveOwnerContext, handle, retireAt)
             {
-                UsesLapideBank = lapide,
+                UsesLapideBank = usesLapideBank,
                 UsesPhantomBank = usesPhantomBank,
                 UsesWorldBank = usesWorldBank,
                 TrackedRuneBankObjectId = trackedRuneBankId,
@@ -1775,6 +1968,13 @@ internal sealed unsafe partial class NativeBridge
                 effect.DelayedMasterySoundAt += elapsed;
         }
         _pendingEffects.ShiftTimers(elapsed);
+        _vfxBankQueue.ShiftTimestamps(elapsed);
+        if (_activeWorldPropAsset != 0 && _activeWorldPropStartedAt != 0)
+            _activeWorldPropStartedAt += elapsed;
+        if (context == _context && _questReadyAt != 0)
+            _questReadyAt += elapsed;
+        if (context == TrainingContextSentinel && _trainingEnteredAt != 0)
+            _trainingEnteredAt += elapsed;
         foreach (var request in _requests.Values)
             if (request.Context == context)
                 request.Started += elapsed;
@@ -1873,7 +2073,8 @@ internal sealed unsafe partial class NativeBridge
                             customLifetimeSeconds: endLife));
                     }
                 }
-                else if (ReadMemory(eff.Handle.Object + ObjectBehavior, out nint bh) && ReadMemory(bh, out nint vt) && vt == _symbols.Ete00cVtable && HasEst(LapideObjectId, LapideLandingEffect) &&
+                else if (ReadMemory(eff.Handle.Object + ObjectBehavior, out nint bh) && ReadMemory(bh, out nint vt) && vt == _symbols.Ete00cVtable &&
+                    IsAssetReady(_lapideAsset) && HasEst(LapideObjectId, LapideLandingEffect) &&
                     SpawnSpellEstVfx(bh, LapideObjectId, LapideLandingEffect, eff.Position, attachToAnchor: false) && !_lapideLandingLogged)
                 {
                     _lapideLandingLogged = true;
@@ -1977,7 +2178,7 @@ internal sealed unsafe partial class NativeBridge
             chest.RetireAt = targetRetire;
     }
 
-    private void RetireAllTreasureChests(nint context)
+    private void RetireAllTreasureChests(nint context, bool allowBlocking = false)
     {
         var now = Stopwatch.GetTimestamp();
         _retiredChestIds.Clear();
@@ -1994,32 +2195,31 @@ internal sealed unsafe partial class NativeBridge
         }
         foreach (var id in _retiredChestIds) _treasureChests.Remove(id);
         _treasureChestLoadAttempted = _treasureChestSpawnLogged = _treasureChestOpenLogged = false;
-        ReleaseTreasureChestAssetWhenIdle();
+        _treasureChestLoadAttempts = 0;
+        ReleaseTreasureChestAssetWhenIdle(allowBlocking);
     }
 
-    private void ReleaseTreasureChestAssetWhenIdle()
+    private void ReleaseTreasureChestAssetWhenIdle(bool allowBlocking = false)
     {
         if (_treasureChests.Values.Any(c => c.Handle.Object != 0 && !ConfirmedEffectDead(c.Handle))) return;
         var asset = _treasureChestAsset;
         _treasureChestAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
+        ClearTrackedWorldProp(asset);
+        ReleaseAssetSafely(asset, allowBlocking);
     }
 
     private void PumpTreasureChests(nint context, bool frozen)
     {
         if (!_symbols.TreasureChestVerified) return;
 
-        // Preload ba5101_Gold (0xf5101) after the opening enemy wave spawns (or on demand) so chests never delay Wave 1.
-        if (context != 0 && !_ending && !_treasureChestLoadAttempted && (SecondaryPreloadsAllowed() || _treasureChests.Count > 0) && CanCreateObject())
+        // Stagger ba5101_Gold (0xf5101) well past Wave 1 unless an explicit chest already spawned.
+        // Never start fresh loads during _trainingCleanupPending teardown (context == TrainingContextSentinel && !_trainingActive).
+        bool allowLoads = context != 0 && !_ending && !_faulted && (context != TrainingContextSentinel || _trainingActive);
+        if (allowLoads && !_treasureChestLoadAttempted && CanCreateObject())
         {
-            _treasureChestLoadAttempted = true;
-            if (_treasureChestAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, TreasureChestObjectId, 0);
-                _treasureChestAsset = asset;
-            }
+            bool urgent = _treasureChests.Count > 0;
+            if (urgent || CanStartBackgroundWorldPropPreload(WorldPropPreloadKind.TreasureChest))
+                TryStartWorldPropLoad(TreasureChestObjectId, ref _treasureChestAsset, ref _treasureChestLoadAttempted, ref _treasureChestLoadAttempts, trackBackground: !urgent);
         }
 
         if (_treasureChests.Count == 0)
@@ -2160,8 +2360,7 @@ internal sealed unsafe partial class NativeBridge
             nint* name = stackalloc nint[2] { _symbols.TreasureChestName, 0xf };
             var owned = asset;
             var obj = ((delegate* unmanaged<nint, nint*, nint*, byte*, nint>)_symbols.CreateObject)(_symbols.ObjectManager, name, &owned, desc);
-            if (owned != 0 && TryAssetSlots(owned, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(owned);
+            if (owned != 0) ReleaseAssetSafely(owned);
             if (obj == 0) return;
 
             if (!ReadMemory(obj + ObjectHandle, out EntityHandle handle) || handle.Object != obj || !Live(handle) ||
@@ -2212,6 +2411,7 @@ internal sealed unsafe partial class NativeBridge
             ReleaseSkillVfxBankAssetsWhenIdle();
             ReleaseGatekeeperSoundBankWhenIdle();
             ReleaseMasterySoundBanksWhenIdle();
+            PruneInactiveWorldProps();
         }
     }
 
@@ -2328,6 +2528,7 @@ internal sealed unsafe partial class NativeBridge
         var canCreate = CanCreateObject();
         var startedLoads = 0;
         var createdCount = 0;
+        int maxCreates = VfxWarmupPolicy.MaxCreatesForContextCount(_contextEnemiesCreated, _trainingActive);
         nint ownerCtx = ActiveOwnerContext;
         foreach (var request in _requests.Values)
         {
@@ -2337,7 +2538,7 @@ internal sealed unsafe partial class NativeBridge
                 Reject(request, "asset or creation readiness timed out");
                 continue;
             }
-            if (request.Asset == 0 && startedLoads < MaxLoadsPerFrame)
+            if (canCreate && request.Asset == 0 && startedLoads < VfxWarmupPolicy.SteadyMaxLoadsPerFrame)
             {
                 startedLoads++;
                 nint asset = 0;
@@ -2345,7 +2546,7 @@ internal sealed unsafe partial class NativeBridge
                 request.Asset = asset;
                 if (asset == 0) Reject(request, "the game returned no asset request");
             }
-            if (request.Asset == 0 || !canCreate || createdCount >= MaxCreatesPerFrame || !TryAssetSlots(request.Asset, out var ready, out _) ||
+            if (request.Asset == 0 || !canCreate || createdCount >= maxCreates || !TryAssetSlots(request.Asset, out var ready, out _) ||
                 ((delegate* unmanaged<nint, byte>)ready)(request.Asset) == 0) continue;
             float minDistSq = _trainingActive ? 4f : 9f;
             if (Vector3.DistanceSquared(request.Position, Frame.PlayerPosition) < minDistSq)
@@ -2493,7 +2694,15 @@ internal sealed unsafe partial class NativeBridge
         request.Status = SpawnStatus.Spawned;
         _totalCreated++;
         if (request.Context == _context && _context != 0)
+        {
             _contextEnemiesCreated++;
+            if (_contextEnemiesCreated == 4 && !_openingWaveLogged && _questReadyAt != 0)
+            {
+                _openingWaveLogged = true;
+                double readyMs = Stopwatch.GetElapsedTime(_questReadyAt, Stopwatch.GetTimestamp()).TotalMilliseconds;
+                _log($"opening wave ready: 4 enemies created in {readyMs:F0}ms (earlyMobPreload={_earlyMobPreloadIndex}/{Encounters.EarlyMobs.Length}, demandedVfx={_vfxBankQueue.TotalDemanded}, deferredReleases={_deferredAssetReleaser.PendingCount})");
+            }
+        }
         if (_totalCreated <= 8 || _totalCreated % 50 == 0)
             _log($"spawned {entry.Name} Lv.{request.Level} as handle {handle.Index}; {_totalCreated} created, {_actors.Count} active");
     }
@@ -2505,10 +2714,10 @@ internal sealed unsafe partial class NativeBridge
         _log($"em{request.ModelId:x4} spawn rejected ({reason})");
     }
 
-    private void StopRequests(nint context)
+    private void StopRequests(nint context, bool allowBlocking = false)
     {
         foreach (var request in _requests.Values)
-            if (request.Context == context) ReleaseRequestAsset(request);
+            if (request.Context == context) ReleaseRequestAsset(request, allowBlocking);
         _requests.Clear();
         RefreshBossBehaviorSnapshot();
     }
@@ -2520,14 +2729,11 @@ internal sealed unsafe partial class NativeBridge
             ReadMemory(table + 0x68, out release) && _symbols.IsCode(ready) && _symbols.IsCode(release);
     }
 
-    private void ReleaseRequestAsset(Request request)
+    private void ReleaseRequestAsset(Request request, bool allowBlocking = false)
     {
         var asset = request.Asset;
         request.Asset = 0;
-        if (asset == 0) return;
-        if (TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
-        else _log($"could not verify ObjRead release slot for em{request.ModelId:x4}");
+        ReleaseAssetSafely(asset, allowBlocking, $"ObjRead for em{request.ModelId:x4}");
     }
 
     private bool ActorMatches(Enemy enemy) => Live(enemy.Handle) &&

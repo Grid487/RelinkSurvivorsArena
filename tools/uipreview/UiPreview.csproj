@@ -21,6 +21,7 @@
     <EmbeddedResource Include="../../Run/vfx_names.tsv" LogicalName="vfx_names.tsv" />
     <Compile Include="../../Native/CursorUnlock.cs" Link="Mod/Native/CursorUnlock.cs" />
     <Compile Include="../../Native/InputBlock.cs" Link="Mod/Native/InputBlock.cs" />
+    <Compile Include="../../Native/InputBlock.Held.cs" Link="Mod/Native/InputBlock.Held.cs" />
     <Compile Include="../../tests/FakeBridge.cs" Link="Mod/FakeBridge.cs" />
     <Reference Include="Reloaded.Mod.Interfaces" HintPath="../../lib/Reloaded.Mod.Interfaces.dll" />
     <Reference Include="Reloaded.Hooks.Definitions" HintPath="../../lib/Reloaded.Hooks.Definitions.dll" />

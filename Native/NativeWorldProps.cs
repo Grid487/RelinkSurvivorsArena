@@ -85,6 +85,7 @@ internal sealed unsafe partial class NativeBridge
     private bool _sieroLoadAttempted, _sieroSpawnLogged;
     private bool _historiathLoadAttempted, _historiathSpawnLogged;
     private bool _wagerAltarLoadAttempted, _wagerAltarSpawnLogged;
+    private int _xpLoadAttempts, _sieroLoadAttempts, _historiathLoadAttempts, _wagerAltarLoadAttempts, _rolanLoadAttempts;
     private double _xpSpinTime;
 
     public bool HasPhysicalXpShards => _symbols.XpCrystalVerified;
@@ -151,7 +152,7 @@ internal sealed unsafe partial class NativeBridge
         shard.RetireAt = Stopwatch.GetTimestamp();
     }
 
-    private void RetireAllXpShards(nint context)
+    private void RetireAllXpShards(nint context, bool allowBlocking = false)
     {
         var now = Stopwatch.GetTimestamp();
         _retiredXpIds.Clear();
@@ -168,31 +169,29 @@ internal sealed unsafe partial class NativeBridge
         }
         foreach (var id in _retiredXpIds) _xpShards.Remove(id);
         _xpLoadAttempted = _xpSpawnLogged = false;
-        ReleaseXpCrystalAssetWhenIdle();
+        _xpLoadAttempts = 0;
+        ReleaseXpCrystalAssetWhenIdle(allowBlocking);
     }
 
-    private void ReleaseXpCrystalAssetWhenIdle()
+    private void ReleaseXpCrystalAssetWhenIdle(bool allowBlocking = false)
     {
         if (_xpShards.Values.Any(s => s.Handle.Object != 0 && !ConfirmedEffectDead(s.Handle))) return;
         var asset = _xpCrystalAsset;
         _xpCrystalAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
+        ClearTrackedWorldProp(asset);
+        ReleaseAssetSafely(asset, allowBlocking);
     }
 
     private void PumpXpShards(nint context, bool frozen)
     {
         if (!_symbols.XpCrystalVerified) return;
 
-        if (context != 0 && !_ending && !_xpLoadAttempted && (_earlyMobPreloadStarted || _trainingActive || _xpShards.Count > 0) && CanCreateObject())
+        bool allowLoads = context != 0 && !_ending && !_faulted && (context != TrainingContextSentinel || _trainingActive);
+        if (allowLoads && !_xpLoadAttempted && CanCreateObject())
         {
-            _xpLoadAttempted = true;
-            if (_xpCrystalAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, XpCrystalObjectId, 0);
-                _xpCrystalAsset = asset;
-            }
+            bool urgent = _xpShards.Count > 0;
+            if (urgent || CanStartBackgroundWorldPropPreload(WorldPropPreloadKind.XpCrystal))
+                TryStartWorldPropLoad(XpCrystalObjectId, ref _xpCrystalAsset, ref _xpLoadAttempted, ref _xpLoadAttempts, trackBackground: !urgent);
         }
 
         if (_xpShards.Count == 0)
@@ -302,8 +301,7 @@ internal sealed unsafe partial class NativeBridge
             nint* name = stackalloc nint[2] { _symbols.XpCrystalName, 0xe }; // "BaLyriaCrystal"
             var owned = asset;
             var obj = ((delegate* unmanaged<nint, nint*, nint*, byte*, nint>)_symbols.CreateObject)(_symbols.ObjectManager, name, &owned, desc);
-            if (owned != 0 && TryAssetSlots(owned, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(owned);
+            if (owned != 0) ReleaseAssetSafely(owned);
             if (obj == 0) return;
 
             if (!ReadMemory(obj + ObjectHandle, out EntityHandle handle) || handle.Object != obj || !Live(handle) ||
@@ -382,7 +380,7 @@ internal sealed unsafe partial class NativeBridge
         npc.RetireAt = Stopwatch.GetTimestamp();
     }
 
-    private void RetireAllSierokarte(nint context)
+    private void RetireAllSierokarte(nint context, bool allowBlocking = false)
     {
         var now = Stopwatch.GetTimestamp();
         _retiredSieroIds.Clear();
@@ -399,31 +397,29 @@ internal sealed unsafe partial class NativeBridge
         }
         foreach (var id in _retiredSieroIds) _sierokartes.Remove(id);
         _sieroLoadAttempted = _sieroSpawnLogged = false;
-        ReleaseSierokarteAssetWhenIdle();
+        _sieroLoadAttempts = 0;
+        ReleaseSierokarteAssetWhenIdle(allowBlocking);
     }
 
-    private void ReleaseSierokarteAssetWhenIdle()
+    private void ReleaseSierokarteAssetWhenIdle(bool allowBlocking = false)
     {
         if (_sierokartes.Values.Any(n => n.Handle.Object != 0 && !ConfirmedEffectDead(n.Handle))) return;
         var asset = _sierokarteAsset;
         _sierokarteAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
+        ClearTrackedWorldProp(asset);
+        ReleaseAssetSafely(asset, allowBlocking);
     }
 
     private void PumpSierokarte(nint context, bool frozen)
     {
         if (!_symbols.SierokarteVerified) return;
 
-        if (context != 0 && !_ending && !_sieroLoadAttempted && (SecondaryPreloadsAllowed() || _sierokartes.Count > 0) && CanCreateObject())
+        bool allowLoads = context != 0 && !_ending && !_faulted && (context != TrainingContextSentinel || _trainingActive);
+        if (allowLoads && !_sieroLoadAttempted && CanCreateObject())
         {
-            _sieroLoadAttempted = true;
-            if (_sierokarteAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, SierokarteObjectId, 0);
-                _sierokarteAsset = asset;
-            }
+            bool urgent = _sierokartes.Count > 0;
+            if (urgent || CanStartBackgroundWorldPropPreload(WorldPropPreloadKind.Sierokarte))
+                TryStartWorldPropLoad(SierokarteObjectId, ref _sierokarteAsset, ref _sieroLoadAttempted, ref _sieroLoadAttempts, trackBackground: !urgent);
         }
 
         if (_sierokartes.Count == 0)
@@ -523,8 +519,7 @@ internal sealed unsafe partial class NativeBridge
             nint* name = stackalloc nint[2] { _symbols.SierokarteName, 15 }; // "NormalNpcWeapon"
             var owned = asset;
             var obj = ((delegate* unmanaged<nint, nint*, nint*, byte*, nint>)_symbols.CreateObject)(_symbols.ObjectManager, name, &owned, desc);
-            if (owned != 0 && TryAssetSlots(owned, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(owned);
+            if (owned != 0) ReleaseAssetSafely(owned);
             if (obj == 0) return;
 
             if (!ReadMemory(obj + ObjectHandle, out EntityHandle handle) || handle.Object != obj || !Live(handle) ||
@@ -602,7 +597,7 @@ internal sealed unsafe partial class NativeBridge
         npc.RetireAt = Stopwatch.GetTimestamp();
     }
 
-    private void RetireAllHistoriath(nint context)
+    private void RetireAllHistoriath(nint context, bool allowBlocking = false)
     {
         var now = Stopwatch.GetTimestamp();
         _retiredHistoriathIds.Clear();
@@ -619,31 +614,29 @@ internal sealed unsafe partial class NativeBridge
         }
         foreach (var id in _retiredHistoriathIds) _historiaths.Remove(id);
         _historiathLoadAttempted = _historiathSpawnLogged = false;
-        ReleaseHistoriathAssetWhenIdle();
+        _historiathLoadAttempts = 0;
+        ReleaseHistoriathAssetWhenIdle(allowBlocking);
     }
 
-    private void ReleaseHistoriathAssetWhenIdle()
+    private void ReleaseHistoriathAssetWhenIdle(bool allowBlocking = false)
     {
         if (_historiaths.Values.Any(n => n.Handle.Object != 0 && !ConfirmedEffectDead(n.Handle))) return;
         var asset = _historiathAsset;
         _historiathAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
+        ClearTrackedWorldProp(asset);
+        ReleaseAssetSafely(asset, allowBlocking);
     }
 
     private void PumpHistoriath(nint context, bool frozen)
     {
         if (!_symbols.HistoriathVerified) return;
 
-        if (context != 0 && !_ending && !_historiathLoadAttempted && (SecondaryPreloadsAllowed() || _historiaths.Count > 0) && CanCreateObject())
+        bool allowLoads = context != 0 && !_ending && !_faulted && (context != TrainingContextSentinel || _trainingActive);
+        if (allowLoads && !_historiathLoadAttempted && CanCreateObject())
         {
-            _historiathLoadAttempted = true;
-            if (_historiathAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, HistoriathObjectId, 0);
-                _historiathAsset = asset;
-            }
+            bool urgent = _historiaths.Count > 0;
+            if (urgent || CanStartBackgroundWorldPropPreload(WorldPropPreloadKind.Historiath))
+                TryStartWorldPropLoad(HistoriathObjectId, ref _historiathAsset, ref _historiathLoadAttempted, ref _historiathLoadAttempts, trackBackground: !urgent);
         }
 
         if (_historiaths.Count == 0)
@@ -743,8 +736,7 @@ internal sealed unsafe partial class NativeBridge
             nint* name = stackalloc nint[2] { _symbols.HistoriathName, 6 }; // "Np0400"
             var owned = asset;
             var obj = ((delegate* unmanaged<nint, nint*, nint*, byte*, nint>)_symbols.CreateObject)(_symbols.ObjectManager, name, &owned, desc);
-            if (owned != 0 && TryAssetSlots(owned, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(owned);
+            if (owned != 0) ReleaseAssetSafely(owned);
             if (obj == 0) return;
 
             if (!ReadMemory(obj + ObjectHandle, out EntityHandle handle) || handle.Object != obj || !Live(handle) ||
@@ -805,7 +797,7 @@ internal sealed unsafe partial class NativeBridge
         altar.RetireAt = Stopwatch.GetTimestamp();
     }
 
-    private void RetireAllWagerAltars(nint context)
+    private void RetireAllWagerAltars(nint context, bool allowBlocking = false)
     {
         var now = Stopwatch.GetTimestamp();
         _retiredWagerAltarIds.Clear();
@@ -822,31 +814,29 @@ internal sealed unsafe partial class NativeBridge
         }
         foreach (var id in _retiredWagerAltarIds) _wagerAltars.Remove(id);
         _wagerAltarLoadAttempted = _wagerAltarSpawnLogged = false;
-        ReleaseWagerAltarAssetWhenIdle();
+        _wagerAltarLoadAttempts = 0;
+        ReleaseWagerAltarAssetWhenIdle(allowBlocking);
     }
 
-    private void ReleaseWagerAltarAssetWhenIdle()
+    private void ReleaseWagerAltarAssetWhenIdle(bool allowBlocking = false)
     {
         if (_wagerAltars.Values.Any(a => a.Handle.Object != 0 && !ConfirmedEffectDead(a.Handle))) return;
         var asset = _wagerAltarAsset;
         _wagerAltarAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
+        ClearTrackedWorldProp(asset);
+        ReleaseAssetSafely(asset, allowBlocking);
     }
 
     private void PumpWagerAltars(nint context, bool frozen)
     {
         if (!_symbols.BaRouletteVerified) return;
 
-        if (context != 0 && !_ending && !_wagerAltarLoadAttempted && (SecondaryPreloadsAllowed() || _wagerAltars.Count > 0) && CanCreateObject())
+        bool allowLoads = context != 0 && !_ending && !_faulted && (context != TrainingContextSentinel || _trainingActive);
+        if (allowLoads && !_wagerAltarLoadAttempted && CanCreateObject())
         {
-            _wagerAltarLoadAttempted = true;
-            if (_wagerAltarAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, BaRouletteObjectId, 0);
-                _wagerAltarAsset = asset;
-            }
+            bool urgent = _wagerAltars.Count > 0;
+            if (urgent || CanStartBackgroundWorldPropPreload(WorldPropPreloadKind.WagerAltar))
+                TryStartWorldPropLoad(BaRouletteObjectId, ref _wagerAltarAsset, ref _wagerAltarLoadAttempted, ref _wagerAltarLoadAttempts, trackBackground: !urgent);
         }
 
         if (_wagerAltars.Count == 0)
@@ -945,8 +935,7 @@ internal sealed unsafe partial class NativeBridge
             nint* name = stackalloc nint[2] { _symbols.BaRouletteName, 10 }; // "BaRoulette"
             var owned = asset;
             var obj = ((delegate* unmanaged<nint, nint*, nint*, byte*, nint>)_symbols.CreateObject)(_symbols.ObjectManager, name, &owned, desc);
-            if (owned != 0 && TryAssetSlots(owned, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(owned);
+            if (owned != 0) ReleaseAssetSafely(owned);
             if (obj == 0) return;
 
             if (!ReadMemory(obj + ObjectHandle, out EntityHandle handle) || handle.Object != obj || !Live(handle) ||
@@ -1024,7 +1013,7 @@ internal sealed unsafe partial class NativeBridge
         npc.RetireAt = Stopwatch.GetTimestamp();
     }
 
-    private void RetireAllRolan(nint context)
+    private void RetireAllRolan(nint context, bool allowBlocking = false)
     {
         var now = Stopwatch.GetTimestamp();
         _retiredRolanIds.Clear();
@@ -1041,31 +1030,86 @@ internal sealed unsafe partial class NativeBridge
         }
         foreach (var id in _retiredRolanIds) _rolans.Remove(id);
         _rolanLoadAttempted = _rolanSpawnLogged = false;
-        ReleaseRolanAssetWhenIdle();
+        _rolanLoadAttempts = 0;
+        ReleaseRolanAssetWhenIdle(allowBlocking);
     }
 
-    private void ReleaseRolanAssetWhenIdle()
+    private void ReleaseRolanAssetWhenIdle(bool allowBlocking = false)
     {
         if (_rolans.Values.Any(n => n.Handle.Object != 0 && !ConfirmedEffectDead(n.Handle))) return;
         var asset = _rolanAsset;
         _rolanAsset = 0;
-        if (asset != 0 && TryAssetSlots(asset, out _, out var release))
-            ((delegate* unmanaged<nint, void>)release)(asset);
+        ClearTrackedWorldProp(asset);
+        ReleaseAssetSafely(asset, allowBlocking);
+    }
+
+    /// <summary>
+    /// Purges confirmed-dead world-prop entries and releases idle prop assets after leaving a quest or training session.
+    /// Prevents all 6 <c>ObjReadWithAppend</c> prop handles from leaking when entities outlive <c>LeaveContext()</c> by a few frames.
+    /// </summary>
+    private void PruneInactiveWorldProps()
+    {
+        if (_treasureChests.Count > 0)
+        {
+            _retiredChestIds.Clear();
+            foreach (var (id, c) in _treasureChests)
+                if (c.Handle.Object == 0 || ConfirmedEffectDead(c.Handle)) _retiredChestIds.Add(id);
+            foreach (var id in _retiredChestIds) _treasureChests.Remove(id);
+        }
+        if (_xpShards.Count > 0)
+        {
+            _retiredXpIds.Clear();
+            foreach (var (id, s) in _xpShards)
+                if (s.Handle.Object == 0 || ConfirmedEffectDead(s.Handle)) _retiredXpIds.Add(id);
+            foreach (var id in _retiredXpIds) _xpShards.Remove(id);
+        }
+        if (_sierokartes.Count > 0)
+        {
+            _retiredSieroIds.Clear();
+            foreach (var (id, n) in _sierokartes)
+                if (n.Handle.Object == 0 || ConfirmedEffectDead(n.Handle)) _retiredSieroIds.Add(id);
+            foreach (var id in _retiredSieroIds) _sierokartes.Remove(id);
+        }
+        if (_historiaths.Count > 0)
+        {
+            _retiredHistoriathIds.Clear();
+            foreach (var (id, n) in _historiaths)
+                if (n.Handle.Object == 0 || ConfirmedEffectDead(n.Handle)) _retiredHistoriathIds.Add(id);
+            foreach (var id in _retiredHistoriathIds) _historiaths.Remove(id);
+        }
+        if (_wagerAltars.Count > 0)
+        {
+            _retiredWagerAltarIds.Clear();
+            foreach (var (id, a) in _wagerAltars)
+                if (a.Handle.Object == 0 || ConfirmedEffectDead(a.Handle)) _retiredWagerAltarIds.Add(id);
+            foreach (var id in _retiredWagerAltarIds) _wagerAltars.Remove(id);
+        }
+        if (_rolans.Count > 0)
+        {
+            _retiredRolanIds.Clear();
+            foreach (var (id, n) in _rolans)
+                if (n.Handle.Object == 0 || ConfirmedEffectDead(n.Handle)) _retiredRolanIds.Add(id);
+            foreach (var id in _retiredRolanIds) _rolans.Remove(id);
+        }
+
+        if (_treasureChestAsset != 0) ReleaseTreasureChestAssetWhenIdle();
+        if (_xpCrystalAsset != 0) ReleaseXpCrystalAssetWhenIdle();
+        if (_sierokarteAsset != 0) ReleaseSierokarteAssetWhenIdle();
+        if (_historiathAsset != 0) ReleaseHistoriathAssetWhenIdle();
+        if (_wagerAltarAsset != 0) ReleaseWagerAltarAssetWhenIdle();
+        if (_rolanAsset != 0) ReleaseRolanAssetWhenIdle();
     }
 
     private void PumpRolanBeacons(nint context, bool frozen)
     {
         if (!_symbols.RolanVerified) return;
 
-        if (context != 0 && !_ending && !_rolanLoadAttempted && (SecondaryPreloadsAllowed() || _rolans.Count > 0) && CanCreateObject())
+        bool allowLoads = context != 0 && !_ending && !_faulted && (context != TrainingContextSentinel || _trainingActive);
+        if (allowLoads && !_rolanLoadAttempted && CanCreateObject())
         {
-            _rolanLoadAttempted = true;
-            if (_rolanAsset == 0)
-            {
-                nint asset = 0;
-                ((delegate* unmanaged<nint*, uint, uint, nint*>)_symbols.LoadObject)(&asset, RolanObjectId, 0);
-                _rolanAsset = asset;
-            }
+            bool urgent = _rolans.Count > 0;
+            if (urgent || CanStartBackgroundWorldPropPreload(WorldPropPreloadKind.Rolan))
+                TryStartWorldPropLoad(RolanObjectId, ref _rolanAsset, ref _rolanLoadAttempted, ref _rolanLoadAttempts, trackBackground: !urgent);
         }
 
         if (_rolans.Count == 0)
@@ -1165,8 +1209,7 @@ internal sealed unsafe partial class NativeBridge
             nint* name = stackalloc nint[2] { _symbols.RolanName, 6 }; // "Np0301"
             var owned = asset;
             var obj = ((delegate* unmanaged<nint, nint*, nint*, byte*, nint>)_symbols.CreateObject)(_symbols.ObjectManager, name, &owned, desc);
-            if (owned != 0 && TryAssetSlots(owned, out _, out var release))
-                ((delegate* unmanaged<nint, void>)release)(owned);
+            if (owned != 0) ReleaseAssetSafely(owned);
             if (obj == 0) return;
 
             if (!ReadMemory(obj + ObjectHandle, out EntityHandle handle) || handle.Object != obj || !Live(handle) ||

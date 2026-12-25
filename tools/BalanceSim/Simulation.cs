@@ -31,7 +31,8 @@ internal static class Simulation
     internal const double BossHitArrival = .36 * .22;
     private const double MobHitArrival = .17 * .22;
 
-    internal sealed record Result(double[][] Snapshots, double?[] Milestones, int FinalLevel, double Gold, long Rupies, long Msp, int BossKills, int Downs, VoucherTotals Vouchers);
+    internal sealed record Result(double[][] Snapshots, double?[] Milestones, int FinalLevel, double Gold, long Rupies, long Msp, int BossKills, int Downs, VoucherTotals Vouchers,
+        double MedianBossKillSeconds = 0, double MaxBossesAlive = 0, double MeanBossesAlive = 0);
 
     private static void RecordVoucherDelta(Bridge bridge, int spentBefore, int attemptsBefore, int refusalsBefore,
         ref int spent, ref int attempts, ref int successes, ref int refusals)
@@ -45,8 +46,20 @@ internal static class Simulation
         successes += attemptsDelta - refusalsDelta;
     }
 
-    public static Result Run(Bracket b, BalanceModel model, int seed)
+    public static Result Run(Bracket b, BalanceModel model, int seed, bool hyper = false)
     {
+        int pace = hyper ? HyperMode.Pace : 1;
+        int durationSeconds = hyper ? HyperMode.RunDurationSeconds : 1800;
+        var spec = DifficultyCatalog.Get(QuestDifficulty.Standard, hyper);
+        double xpMult = hyper ? HyperMode.XpMultiplier : 1.0;
+        double goldMult = hyper ? HyperMode.GoldMultiplier : 1.0;
+        double bossHpMult = hyper ? HyperMode.BossHpMultiplier : 1.0;
+        double mobHpMult = hyper ? HyperMode.MobHpMultiplier : 1.0;
+        double arrivalMult = hyper ? HyperMode.EnemyCooldownRateMultiplier : 1.0;
+        int bossIntervalSec = Encounters.BossIntervalSeconds / pace;
+        int timedChestSec = hyper ? HyperMode.TimedChestIntervalSeconds : 90;
+        int rareCooldownSec = hyper ? HyperMode.RareTreasureCooldownSeconds : 30;
+        float rareChanceMult = hyper ? HyperMode.RareTreasureChanceMultiplier : 1f;
         var random = new RunRandom(seed);
         var drafts = new RunRandom(seed ^ 0x412342);
         var shops = new RunRandom(seed ^ 0x543462);
@@ -88,7 +101,8 @@ internal static class Simulation
         double enemyAtk = .75 + Unit(random) * .5;
         double xp = 0, gold = 0, mobWork = 0, bossDamage = 0, bossHealth = 0, windowHorde = 0;
         double playerHealth = 1, nativeHits = 0, nativeCapped = 0, spellHits = 0, spellCapped = 0;
-        int kills = 0, downs = 0, rareReady = 0, sample = 0, bossSlot = 1;
+        int kills = 0, downs = 0, rareReady = 0, sample = 0, bossSlot = 1, bossFightStartSec = 0, bossesAliveSum = 0, maxBossesAlive = 0;
+        var bossKillDurations = new List<double>();
         var bosses = new Queue<(double Hp, int Slot)>();
 
         for (int slot = 0; slot < b.Party; slot++)
@@ -97,41 +111,55 @@ internal static class Simulation
             members[slot] = new(slot, "Sim", Vector3.Zero, (int)attack, (long)hp, (long)hp, true, hero);
         }
 
-        for (int sec = 1; sec <= 1800; sec++)
+        for (int sec = 1; sec <= durationSeconds; sec++)
         {
             int tick = sec * RunDirector.TicksPerSecond;
+            int scheduleSec = sec * pace;
             p.CurrentTick = tick;
             p.ActivePartyCount = b.Party;
             bridge.Second = sec;
             var stats = p.ComputePartyStats();
             double cap = model.UsesLiveDamageCap ? p.DamageCapScale : model.CandidateDamageCap(p, metaRank);
-            int currentSlot = Math.Clamp(sec / Encounters.BossIntervalSeconds, 1, Encounters.BossSlotCount);
+            int currentSlot = Math.Clamp(sec / bossIntervalSec, 1, Encounters.BossSlotCount);
             int bossLevel = 250 + (int)Math.Round((currentSlot - 1) * 150d / (Encounters.BossSlotCount - 1));
-            int mobLevel = Encounters.MobLevel(tick);
-            double mobHp = Math.Min(100_000_000_000d, 80_000 * enemyHp * Math.Clamp(model.HpScale(sec, b.Party, false), .1, 15_000) * (1 + (mobLevel - 200) * .015));
-            double currentBossHp = Math.Min(100_000_000_000d, 3_500_000 * enemyHp * Math.Clamp(model.HpScale(sec, b.Party, true), .1, 15_000) * (1 + (bossLevel - 200) * .015));
-            if (sec % Encounters.BossIntervalSeconds == 0 && sec <= Encounters.BossIntervalSeconds * Encounters.BossSlotCount)
+            int mobLevel = Encounters.MobLevel(scheduleSec * RunDirector.TicksPerSecond);
+            double mobHp = Math.Min(100_000_000_000d, 80_000 * enemyHp * Math.Clamp(model.HpScale(scheduleSec, b.Party, false), .1, 15_000) * mobHpMult * (1 + (mobLevel - 200) * .015));
+            double currentBossHp = Math.Min(100_000_000_000d, 3_500_000 * enemyHp * Math.Clamp(model.HpScale(scheduleSec, b.Party, true), .1, 15_000) * bossHpMult * (1 + (bossLevel - 200) * .015));
+            if (sec % bossIntervalSec == 0 && sec <= bossIntervalSec * Encounters.BossSlotCount)
             {
                 bool duo = random.Next(19) == 0;
-                double duoHp = Math.Min(100_000_000_000d, 3_500_000 * enemyHp * Math.Clamp(model.HpScale(sec, b.Party, true, true), .1, 15_000) * (1 + (bossLevel - 200) * .015));
+                double duoHp = Math.Min(100_000_000_000d, 3_500_000 * enemyHp * Math.Clamp(model.HpScale(scheduleSec, b.Party, true, true), .1, 15_000) * bossHpMult * (1 + (bossLevel - 200) * .015));
                 bosses.Enqueue(((duo ? duoHp : currentBossHp), currentSlot));
                 if (duo) bosses.Enqueue((duoHp, currentSlot));
             }
-            if (bossHealth <= 0 && bosses.TryDequeue(out var boss)) (bossHealth, bossSlot) = boss;
+            if (bossHealth <= 0 && bosses.TryDequeue(out var boss))
+            {
+                (bossHealth, bossSlot) = boss;
+                bossFightStartSec = sec;
+            }
+            int aliveBosses = bosses.Count + (bossHealth > 0 ? 1 : 0);
+            bossesAliveSum += aliveBosses;
+            maxBossesAlive = Math.Max(maxBossesAlive, aliveBosses);
             bridge.Frame = new(true, true, true, false, Vector3.Zero, (int)attack, b.Party,
                 Build: new((int)attack, (float)baseCrit, (float)baseCritDmg, 25, 25, 35, 10, .24f),
                 PartyMembers: members, NativeRupies: bridge.GetNativeRupies(), HasNativeRupies: true,
                 NativeMsp: bridge.GetNativeMsp(), HasNativeMsp: true);
 
             int quota = b.Party >= 3 && model.Name == "Shop2" ? 2 : RuneCatalog.VisitPurchaseLimitForParty(b.Party);
-            if (sec % 120 == 0 && sec <= 1680)
+            bool runeVisit = hyper
+                ? sec % spec.SierokarteIntervalSeconds == 0 && sec + 10 < durationSeconds
+                : sec % 120 == 0 && sec <= 1680;
+            if (runeVisit)
             {
                 runes.RollVisitShelf(shops, b.Party);
                 for (int purchase = 0; purchase < quota; purchase++)
                     for (int attempt = 0; attempt < 12; attempt++)
                         if (runes.TryPurchaseOffer(shops.Next(b.Party), shops.Next(RuneCatalog.OffersPerVisit), bridge, out _, out _)) break;
             }
-            if (historiathUnlocked && sec >= 180 && (sec - 180) % 120 == 0 && !(rolan is not null && sec == RolanCatalog.AnchorElapsedSeconds))
+            if (historiathUnlocked && sec >= spec.HistoriathFirstSeconds &&
+                (sec - spec.HistoriathFirstSeconds) % spec.HistoriathIntervalSeconds == 0 &&
+                !(rolan is not null && sec == spec.RolanAnchorElapsedSeconds) &&
+                (!hyper || sec + 10 < durationSeconds))
             {
                 masteries.BeginVisit(b.Party);
                 for (int purchase = 0; purchase < SkillMasteryCatalog.VisitPurchaseLimitForParty(b.Party); purchase++)
@@ -140,9 +168,9 @@ internal static class Simulation
             }
             if (rolan is not null)
             {
-                bool isAnchor = sec == RolanCatalog.AnchorElapsedSeconds;
-                bool isCadence = sec >= RolanCatalog.CadenceStartElapsedSeconds &&
-                    (sec - RolanCatalog.CadenceStartElapsedSeconds) % RolanCatalog.CadenceIntervalSeconds == 0;
+                bool isAnchor = sec == spec.RolanAnchorElapsedSeconds;
+                bool isCadence = sec >= spec.RolanCadenceStartElapsedSeconds &&
+                    (sec - spec.RolanCadenceStartElapsedSeconds) % spec.RolanCadenceIntervalSeconds == 0 && (!hyper || sec + 10 < durationSeconds);
                 if (isAnchor || isCadence)
                 {
                     bool spawn = isAnchor || rolanMisses >= RolanCatalog.PityMissLimit ||
@@ -150,10 +178,10 @@ internal static class Simulation
                     if (spawn)
                     {
                         rolanMisses = 0;
-                        rolan.BeginVisit(p, isAnchor);
+                        rolan.BeginVisit(p, isAnchor, spec.RolanMaxExPerVisit, spec.RolanMaxRollsPerVisit);
                         int visitSpentBefore = bridge.VouchersSpent;
                         int visitRefusalsBefore = bridge.VoucherSpendRefusals;
-                        bool phase2 = sec > 1200;
+                        bool phase2 = DifficultyCatalog.IsRolanPhase2Unlocked(spec, tick, durationSeconds);
                         // Claim goodwill if no maxed passives on 15:00 anchor
                         if (rolan.GoodwillAvailable)
                         {
@@ -233,8 +261,8 @@ internal static class Simulation
             double ehp = hp * (1 + stats.MaxHpBonus + model.BaseHealthBonus) / ((1 - Math.Min(ceiling, rawDef) / 100) * (1 - Math.Clamp(mods[0].IncomingDamageReductionFraction, 0, .45)));
             double burst = Math.Min(120_000_000, 1750 * enemyAtk * model.EnemyAttack(bossLevel, true)) * 2.4;
             double mobBurst = Math.Min(120_000_000, 1750 * enemyAtk * model.EnemyAttack(mobLevel, false)) * 1.25;
-            double arrival = bossHealth > 0 ? BossHitArrival : MobHitArrival;
-            double incoming = bossHealth > 0 ? burst : mobBurst;
+            double arrival = (bossHealth > 0 ? BossHitArrival : MobHitArrival) * arrivalMult;
+            double incoming = (bossHealth > 0 ? burst : mobBurst) * spec.EnemyDamageMultiplier;
             double landed = 0;
             double native = 0;
             int count = 0;
@@ -411,7 +439,8 @@ internal static class Simulation
                 if (bossHealth <= 0)
                 {
                     kills++;
-                    xp += 30 + 6 * bossSlot;
+                    bossKillDurations.Add(sec - bossFightStartSec);
+                    xp += (30 + 6 * bossSlot) * xpMult;
                     gold += p.GoldReward(4 + 2 * bossSlot) + Chest(p, 18 + 4 * bossSlot);
                 }
             }
@@ -419,14 +448,16 @@ internal static class Simulation
             mobWork += Math.Min(3.3, horde / mobHp * (bossActive ? .35 : .87));
             int deaths = (int)mobWork;
             mobWork -= deaths;
-            xp += deaths * Math.Max(2, (8 + sec / 75) / 2) * Math.Clamp(.57 + p.PickupRadius * .046, 0, 1);
+            xp += deaths * Math.Max(2, (8 + scheduleSec / 75) / 2) * Math.Clamp(.57 + p.PickupRadius * .046, 0, 1) * xpMult;
             gold += p.GoldReward(deaths);
-            if (deaths > 0 && sec >= rareReady && random.Next(10000) < deaths * Math.Clamp(35 * p.Luck, 35, 150))
+            float perMobRareChance = Math.Clamp(35 * p.Luck, 35, 150) * rareChanceMult;
+            if (hyper) perMobRareChance = Math.Min(HyperMode.RareTreasureMaxThresholdPer10000, perMobRareChance);
+            if (deaths > 0 && sec >= rareReady && random.Next(10000) < deaths * perMobRareChance)
             {
-                gold += Chest(p, 18 + 3 * (sec / 90));
-                rareReady = sec + 30;
+                gold += Chest(p, 18 + 3 * (scheduleSec / 90));
+                rareReady = sec + rareCooldownSec;
             }
-            if (sec % 90 == 0) gold += Chest(p, 23 + 4 * (sec / 90));
+            if (sec % timedChestSec == 0) gold += Chest(p, 23 + 4 * (scheduleSec / 90));
             while (xp >= 1)
             {
                 int needed = p.NextLevelExperience - p.Experience;
@@ -481,7 +512,9 @@ internal static class Simulation
             SpellModSpent: spellSpent, SpellModAttempts: spellAttempts, SpellModSuccesses: spellSuccesses, SpellModRefusals: spellRefusals,
             SubstatSpent: substatSpent, SubstatAttempts: substatAttempts, SubstatSuccesses: substatSuccesses, SubstatRefusals: substatRefusals,
             Visits: visits, VisitsWithSpend: visitsWithSpend, VisitsWithRefusal: visitsWithRefusal, MaxVisitSpent: maxVisitSpent);
-        return new(summaries, milestones, p.Level, GoldPayout(gold, model), b.Rupies - bridge.GetNativeRupies(), b.Msp - bridge.GetNativeMsp(), kills, downs, vouchers);
+        double medianBossKill = bossKillDurations.Count == 0 ? 0 : bossKillDurations.Order().ElementAt(bossKillDurations.Count / 2);
+        return new(summaries, milestones, p.Level, GoldPayout(gold * goldMult, model), b.Rupies - bridge.GetNativeRupies(), b.Msp - bridge.GetNativeMsp(), kills, downs, vouchers,
+            medianBossKill, maxBossesAlive, bossesAliveSum / (double)durationSeconds);
     }
 
     // The bridge receives aggregate damage without a source ID. Estimate the mix

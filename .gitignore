@@ -1,0 +1,9 @@
+bin/
+obj/
+build/
+.cache/
+*.log
+survivors.profile*.json
+__pycache__/
+tools/BalanceSim/out/
+release/

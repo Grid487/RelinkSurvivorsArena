@@ -165,14 +165,21 @@ internal sealed class SpellScheduler
         return spell.CooldownSeconds * (1.0f + (Progression.SpellMaxRank - r) * 0.045f);
     }
 
+    // Single-source synergy rates converting passive/meta bonus percentages into auto-cast spell power & cap multipliers.
+    // SummonAttackSynergyRate is scaled down from 0.0025 (25%) to 0.0010 (10%) so Primal Pact + Primal Resonance buffs
+    // make genuine native primal summons dramatically stronger without letting Primal Call / Proto Bahamut spiral out of control.
+    internal const double SkyfallSbaSynergyRate = 0.0004;
+    internal const double PhantomFlurrySkillSynergyRate = 0.0025;
+    internal const double SummonAttackSynergyRate = 0.0010;
+
     internal static double SpellSynergy(UpgradeId id, Progression progression) => id switch
     {
-        // Gentle Skyfall / Bahamut's Judgment SBA synergy (+7.5% per Skybound Surge rank -> +37.5% at Lv.5)
-        UpgradeId.Skyfall => 1.0 + progression.SbaDamageBonus * 0.0005,
-        // Phantom Flurry scales with Skill DMG bonus (+6.25% per Arcane Arts rank + Meta Skill DMG)
-        UpgradeId.PhantomFlurry => 1.0 + progression.SkillDamageBonus * 0.0025,
-        // Primal Call and Proto Bahamut scale with Summon DMG bonus (0.25% power per 1% bonus: +45% per Primal Resonance rank + Meta Summon DMG)
-        UpgradeId.PrimalCall or UpgradeId.ProtoBahamut => 1.0 + progression.SummonDamageBonus * 0.0025,
+        // Gentle Skyfall / Bahamut's Judgment SBA synergy (+8% per Skybound Surge rank -> +40% at Lv.5, +62% with Skybound 10/10)
+        UpgradeId.Skyfall => 1.0 + progression.SbaDamageBonus * SkyfallSbaSynergyRate,
+        // Phantom Flurry scales with Skill DMG bonus (+13.75% per Arcane Arts rank + Meta Skill DMG)
+        UpgradeId.PhantomFlurry => 1.0 + progression.SkillDamageBonus * PhantomFlurrySkillSynergyRate,
+        // Primal Call and Proto Bahamut receive a reduced share (0.10% power per 1% bonus, down from 0.25%) so native summons stay dominant.
+        UpgradeId.PrimalCall or UpgradeId.ProtoBahamut => 1.0 + progression.SummonDamageBonus * SummonAttackSynergyRate,
         // World Sphere scales gently with Spell Echo Multicast Chance (+6% per Spell Echo rank -> +30% at Lv.5)
         UpgradeId.WorldSphere => 1.0 + progression.MulticastChance * 0.5,
         // Event Horizon scales with Magnetism (+8% per rank -> +40% at Lv.5)
@@ -1028,6 +1035,11 @@ internal sealed class SpellScheduler
                     site.PulsesDelivered++;
                     ApplyFlurryAreaHit(game, progression, live, impact, site.Position, r, impact.Damage, tick);
                 }
+                if (impact.Evolved && !site.IoEchoSpawned && tick >= site.DueTick - 1)
+                {
+                    site.IoEchoSpawned = true;
+                    game.SpawnSpellEffect(MarkerKind.MasteryIoLogosEcho, site.Position, endR, 1f, 3, playSound: true);
+                }
                 if (tick < site.DueTick) { i++; continue; }
                 site.Resolved = true;
                 site.Visual!.ImpactRequested = true;
@@ -1496,6 +1508,7 @@ internal sealed class SpellScheduler
         public int DueTick;
         public bool DropDelivered;
         public bool Resolved;
+        public bool IoEchoSpawned;
     }
     private sealed record Impact(MarkerKind Kind, ImpactSite[] Sites, float Radius, int Damage, bool ApplyGlaciate,
         int QueuedTick, int DelayTicks, int TargetLimit,

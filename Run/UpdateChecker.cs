@@ -10,7 +10,8 @@ namespace ChaosSurvivors;
 /// </summary>
 internal sealed class UpdateChecker : IDisposable
 {
-    public const string DefaultManifestUrl = "https://gist.githubusercontent.com/Grid487/chaos-survivors-version/raw/version.json";
+    public const string DefaultManifestUrl = "https://gist.githubusercontent.com/Grid487/b45186277b3578cab36b462e3fc78d07/raw/version.json";
+    public const string DefaultNexusPageUrl = "https://www.nexusmods.com/granbluefantasyrelink/mods/932";
 
     private const int RequestTimeoutSeconds = 4;
     private readonly CancellationTokenSource _cts = new();
@@ -21,7 +22,7 @@ internal sealed class UpdateChecker : IDisposable
 
     public string CurrentVersion { get; }
     public string? AvailableUpdateVersion => Volatile.Read(ref _availableUpdateVersion);
-    /// <summary>The Nexus Mods page the manifest names for the update, or null when it names none that is allowed.</summary>
+    /// <summary>The Nexus Mods page the manifest names for the update, falling back to <see cref="DefaultNexusPageUrl"/> when omitted or invalid.</summary>
     public string? AvailableUpdatePage => Volatile.Read(ref _availableUpdatePage);
 
     public UpdateChecker(string currentVersion, string? manifestUrl, bool enabled, Action<string>? log = null)
@@ -68,7 +69,7 @@ internal sealed class UpdateChecker : IDisposable
             var payload = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
             if (!TryParseManifestVersion(payload, out var remoteVersion)) return;
             if (!IsNewerVersion(remoteVersion, currentVersion)) return;
-            if (TryParseManifestPage(payload, out var page)) Volatile.Write(ref _availableUpdatePage, page);
+            Volatile.Write(ref _availableUpdatePage, ResolveUpdatePage(payload));
             Volatile.Write(ref _availableUpdateVersion, remoteVersion);
             try { log?.Invoke($"Update available: v{remoteVersion} (installed v{currentVersion})."); }
             catch { /* Logging failures must never surface. */ }
@@ -126,6 +127,10 @@ internal sealed class UpdateChecker : IDisposable
 
         return TryParseVersionToken(trimmed, out version, out _);
     }
+
+    /// <summary>Returns the manifest's validated Nexus Mods <c>url</c>, or <see cref="DefaultNexusPageUrl"/> when omitted or invalid.</summary>
+    public static string ResolveUpdatePage(string payload) =>
+        TryParseManifestPage(payload, out var page) ? page : DefaultNexusPageUrl;
 
     /// <summary>Reads the manifest's <c>url</c>. Only pages <see cref="IsNexusPage"/> allows are returned.</summary>
     public static bool TryParseManifestPage(string payload, out string page)

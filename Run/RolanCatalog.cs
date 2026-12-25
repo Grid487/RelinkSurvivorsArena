@@ -49,7 +49,7 @@ internal static class RolanCatalog
     public const int SubstatRollCostNoLocks = 1 * VoucherCostMultiplier;
     public const int SubstatRollCostOneLock = 2 * VoucherCostMultiplier;
     public const int SubstatRollCostTwoLocks = 4 * VoucherCostMultiplier;
-    public const int MaxExPromotionsPerVisit = 2;
+    public const int MaxExPromotionsPerVisit = 1;
     public const int MaxRollsPerVisit = 8;
     public const int SubstatSlotsPerPassive = 3;
     public const int MaxLockedSubstatSlots = 2;
@@ -218,15 +218,15 @@ internal static class RolanCatalog
             "Half of any healing past full HP becomes a shield. Once every 90s, a killing blow heals you for 35% HP instead, halves damage for 3s and blasts foes within 8m.",
             "Each party member has their own 90s timer. " + ShieldRules,
             "ApplyIncomingDamageModifiers + Heal"),
-        new(8, UpgradeId.Skybound, "Skybound Surge", "+150% SBA damage", "Astral Chainburst",
+        new(8, UpgradeId.Skybound, "Skybound Surge", $"+{Progression.SbaDamageBonusPerRank:0.#}% SBA damage", "Astral Chainburst",
             "A Skybound Art gives 12s of +40% SBA gain and +35% spell damage, and makes Skyfall and Proto Bahamut ready at once.",
             "The two spells become ready at most once every 20s. The spell damage is added after the damage cap.",
             "NativeBridge SBA + SpellScheduler"),
-        new(9, UpgradeId.ArcaneArts, "Arcane Arts", "+25% skill damage, +20% skill damage cap", "Spellweaver's Conduit",
+        new(9, UpgradeId.ArcaneArts, "Arcane Arts", $"+{Progression.SkillDamageBonusPerRank:0.#}% skill damage, +{Progression.SkillCapBonusPerRank:0.#}% skill damage cap", "Spellweaver's Conduit",
             "Landing a skill casts one of your spells for free. Each spell hit adds +3% skill damage for 6s, up to +30%.",
             "The free cast uses your spell with the shortest cooldown, at most once every 2.5s. Every spell hit restarts the 6s timer.",
             "Skill Event + SpellScheduler"),
-        new(10, UpgradeId.PrimalResonance, "Primal Resonance", "+180% summon damage (limit +2,000%)", "Sovereign Awakening",
+        new(10, UpgradeId.PrimalResonance, "Primal Resonance", $"+{Progression.SummonDamageBonusPerRank:0.#}% summon damage (limit +{CritOverflow.MaxSummonBonusPercent:N0}%)", "Sovereign Awakening",
             "Primal Call and Proto Bahamut hits explode for 35% of their damage within 7m. Boss kills refill 15% of the summon gauge, and so does every 45s of a boss fight.",
             "Each foe can set off one explosion per second. Summon damage past the limit becomes ATK at half value.",
             "SpellScheduler + Summon"),
@@ -234,7 +234,7 @@ internal static class RolanCatalog
             "Echoed casts deal 25% more damage. Multicast chance past 100% becomes a chance for a third cast.",
             "At 120% multicast the third cast has a 20% chance. It deals 65% damage. For augments that work on cast, an echo is 1.5 times as strong.",
             "SpellScheduler"),
-        new(12, UpgradeId.MartialForce, "Martial Force", "+65% normal attack damage", "Relentless Vanguard",
+        new(12, UpgradeId.MartialForce, "Martial Force", $"+{Progression.NormalAttackBonusPerRank}% normal attack damage", "Relentless Vanguard",
             "Every 8th normal attack hit adds a 5m cleave. Foes it hits take 15% more damage from everyone for 6s.",
             "Hits are counted for each party member, with at most one cleave every 1.5s. The cleave grows with ATK, normal attack damage and damage cap.",
             "CombatEvents + VulnerabilityBucket"),

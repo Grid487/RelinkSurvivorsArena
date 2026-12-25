@@ -668,7 +668,7 @@ internal sealed partial class SurvivorOverlay
 
         float rx0 = rMin.X + 28f * s;
         float rx1 = rMax.X - 28f * s;
-        float ry = SectionTab(dl, new Vector2(rx0 - 4f * s, rMin.Y + 20f * s), "Expedition Rules", rx1, s, "Standard run  ·  Offline party") + 2f * s;
+        float ry = SectionTab(dl, new Vector2(rx0 - 4f * s, rMin.Y + 20f * s), "Expedition Rules", rx1, s, "Full run  ·  Offline party") + 2f * s;
 
         (string Label, string Val, uint Col)[] rules =
         [
@@ -1928,9 +1928,9 @@ internal sealed partial class SurvivorOverlay
             TextBold(dl, _body, Font.Head26 * s, new(x0 + 12 * s, Y(247)), InkCyan, key.ExStatStep, 0.6f * s);
             DrawKeystoneCard(dl, new(x0, Y(315)), new(x1, Y(539)), s, key.KeystoneName, _details ? key.Details : key.Description);
             _detailsRect = DetailsChip(dl, new(x1 - 146 * s, Y(146)), s, _detailsHovered);
-            SectionTab(dl, new(x0, Y(588)), "Rolan's Astral Forge", x1, s, "From 15:00 remaining");
+            SectionTab(dl, new(x0, Y(588)), "Rolan's Astral Forge", x1, s, "Second half of the run");
             Paragraph(dl, _body, Font.Lead * s, new(x0 + 10 * s, Y(646)), w - 20 * s, Ink,
-                $"Rolan can raise {RolanCatalog.MaxExPromotionsPerVisit} passives at max level to EX on each visit. If none are ready on his first visit, he gives one free passive rank.");
+                $"Rolan can raise {DifficultyCatalog.All[0].RolanMaxExPerVisit} passive at max level to EX on each visit, or {DifficultyCatalog.All[1].RolanMaxExPerVisit} above Standard difficulty. If none are ready on his first visit, he gives one free passive rank.");
             Text(dl, _body, Font.Value * s, new(x0 + 10 * s, Y(766)), InkGold, "Upgrades last for this run. They cost Transmarvel Vouchers from your own inventory.");
             return;
         }

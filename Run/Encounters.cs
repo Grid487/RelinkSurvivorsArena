@@ -91,9 +91,12 @@ internal sealed class Encounters
     private int _cursedExtraMobs;
     private int _cursedExpiresTick;
     private readonly float _difficultyHpMultiplier;
+    private readonly int _pace;
+    private readonly float _bossHpScale;
+    private readonly float _mobHpScale;
 
     public Encounters(RunRandom random, int enemyLimit, int bossLimit, Func<int> newRequest, Action<string> log,
-        float difficultyHpMultiplier = 1f)
+        float difficultyHpMultiplier = 1f, int pace = 1, float bossHpScale = 1f, float mobHpScale = 1f)
     {
         _random = random;
         _enemyLimit = enemyLimit;
@@ -101,6 +104,9 @@ internal sealed class Encounters
         _newRequest = newRequest;
         _log = log;
         _difficultyHpMultiplier = float.IsFinite(difficultyHpMultiplier) ? Math.Max(0.1f, difficultyHpMultiplier) : 1f;
+        _pace = Math.Max(1, pace);
+        _bossHpScale = bossHpScale;
+        _mobHpScale = mobHpScale;
         _actors = new List<Actor>(enemyLimit);
         _live = new List<LiveEnemy>(enemyLimit);
         _deaths = new List<DefeatedEnemy>(enemyLimit);
@@ -117,6 +123,7 @@ internal sealed class Encounters
     public int LastSpawnedBossModel { get; private set; }
     public int LastSpawnedBossPartnerModel { get; private set; }
     public int LastSpawnedBossLevel { get; private set; }
+    public int LastSpawnedBossSlot { get; private set; }
     public int Allocated => _actors.Count + _mobs.Count + (_boss is null ? 0 : 1) + (_bossPartner is null ? 0 : 1);
     public ReadOnlySpan<LiveEnemy> Live => CollectionsMarshal.AsSpan(_live);
     public ReadOnlySpan<DefeatedEnemy> Deaths => CollectionsMarshal.AsSpan(_deaths);
@@ -232,15 +239,16 @@ internal sealed class Encounters
     {
         BossSpawnedThisTick = false;
         LastSpawnedBossPartnerModel = 0;
+        LastSpawnedBossSlot = 0;
         if (!ValidPosition(player))
             return;
         float partyHpMult = PartyHealthMultiplier(partyCount);
-        if (_nextSlot <= BossWeights.Length && tick >= _nextSlot * BossInterval)
+        if (_nextSlot <= BossWeights.Length && tick * _pace >= _nextSlot * BossInterval)
         {
             int model = PickBoss(_nextSlot);
             int partner = DuoPartner(model);
             _lastBossModel = model;
-            _bossQueue.Enqueue(new BossSlot(_nextSlot, model, partner, tick + BossQueueLifetime));
+            _bossQueue.Enqueue(new BossSlot(_nextSlot, model, partner, tick + BossQueueLifetime / _pace));
             string partnerInfo = partner != 0 ? $" partner=em{partner:x4}" : string.Empty;
             _log($"boss queued slot={_nextSlot} model=em{model:x4}{partnerInfo} level={BossLevel(_nextSlot)} active={tick / RunDirector.TicksPerSecond}s");
             _nextSlot++;
@@ -359,7 +367,7 @@ internal sealed class Encounters
 
     public int TargetMobsAt(int tick)
     {
-        float densityProgress = Math.Clamp(tick / (float)HordePeakTicks, 0f, 1f);
+        float densityProgress = Math.Clamp((tick * _pace) / (float)HordePeakTicks, 0f, 1f);
         int cap = _enemyLimit <= 24 ? Math.Max(1, _enemyLimit - _bossLimit) : _enemyLimit;
         int startTarget = _enemyLimit <= 24 ? Math.Min(cap, 8) : Math.Min(cap, 18);
         int target = startTarget + (int)MathF.Round((cap - startTarget) * MathF.Pow(densityProgress, 1.15f));
@@ -370,7 +378,7 @@ internal sealed class Encounters
 
     private void MaintainMobs(IGameBridge game, Vector3 player, int tick, float partyHpMult)
     {
-        float progress = Math.Clamp(tick / (float)FullRunTicks, 0f, 1f);
+        float progress = Math.Clamp((tick * _pace) / (float)FullRunTicks, 0f, 1f);
         int target = TargetMobsAt(tick);
         int maxConcurrent = _enemyLimit <= 24 ? 1 : Math.Clamp(target / 12 + 3, 3, MaxConcurrentMobSpawns);
 
@@ -475,13 +483,15 @@ internal sealed class Encounters
     private Request NewRequest(int model, int bossSlot, Vector3 player, int tick, float partyHpMult = 1f, bool isDuo = false)
     {
         var position = PickSpawnPosition(player, bossSlot > 0);
-        int level = bossSlot > 0 ? BossLevel(bossSlot) : MobLevel(tick);
-        float progress = Math.Clamp(tick / (float)FullRunTicks, 0f, 1f);
+        int scheduleTick = tick * _pace;
+        int level = bossSlot > 0 ? BossLevel(bossSlot) : MobLevel(scheduleTick);
+        float progress = Math.Clamp(scheduleTick / (float)FullRunTicks, 0f, 1f);
         float baseScale = bossSlot > 0
             ? Math.Min(13.5f, 3.2f + 10.3f * progress) * (isDuo ? 0.62f : 1f)
             : Math.Min(7.2f, 1.9f + 5.3f * progress);
-        float customHpMult = CustomHpScaleAt(tick);
-        float scale = Math.Clamp(baseScale * (bossSlot > 0 ? BossHealthMultiplier : 1f) * customHpMult * partyHpMult * _difficultyHpMultiplier, 0.1f, 75_000f);
+        float customHpMult = CustomHpScaleAt(scheduleTick);
+        float rebalance = bossSlot > 0 ? _bossHpScale : _mobHpScale;
+        float scale = Math.Clamp(baseScale * (bossSlot > 0 ? BossHealthMultiplier : 1f) * customHpMult * partyHpMult * _difficultyHpMultiplier * rebalance, 0.1f, 75_000f);
         return new Request(_newRequest(), model, bossSlot, position, level, scale, tick + LoadTimeout);
     }
 
@@ -560,6 +570,7 @@ internal sealed class Encounters
                 BossSpawnedThisTick = true;
                 LastSpawnedBossModel = request.Model;
                 LastSpawnedBossLevel = request.Level;
+                LastSpawnedBossSlot = request.BossSlot;
             }
             _log($"boss spawned slot={request.BossSlot} model=em{request.Model:x4} name={BossName(request.Model)} level={request.Level} scale={request.HealthScale:F2}");
         }
@@ -666,6 +677,7 @@ internal sealed class Encounters
         Bosses = 0;
         BossSpawnedThisTick = false;
         LastSpawnedBossPartnerModel = 0;
+        LastSpawnedBossSlot = 0;
         _pendingPartnerModel = 0;
         _pendingPartnerSlot = 0;
         _bossPartnerFailures = 0;

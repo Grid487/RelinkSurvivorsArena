@@ -9,6 +9,52 @@ var root = new DirectoryInfo(AppContext.BaseDirectory);
 while (!File.Exists(Path.Combine(root.FullName, "Contracts.cs"))) root = root.Parent!;
 string outDir = Path.Combine(root.FullName, "tools", "BalanceSim", "out");
 Directory.CreateDirectory(outDir);
+if (args.Contains("--hyper", StringComparer.Ordinal))
+{
+    var hyperModel = BalanceModel.Suite[0];
+    var hm = new StringBuilder();
+    hm.AppendLine("# Chaos++ Survivors Hyper mode comparison (M0_Live, 500 shared seeds per bracket)");
+    hm.AppendLine();
+    hm.AppendLine("Normal = 1,800 s (7 slots at 240 s), Hyper = 900 s at pace 2 (7 slots at 120 s). Per-run values are medians; max bosses alive shows median of per-run peaks / p90 of peaks.");
+    hm.AppendLine();
+    hm.AppendLine("| Bracket | End level N→H | Boss kills N→H | Boss kill s N→H | Max alive p50 N→H (p90 H) | Mean alive N→H | Downs N→H | Gold N→H | Checks (kills/level/downs) |");
+    hm.AppendLine("|---|---:|---:|---:|---:|---:|---:|---:|---|");
+    var hyperSummary = new List<object>();
+    foreach (var bracket in Bracket.Suite)
+    {
+        var n = new Simulation.Result[count];
+        var h = new Simulation.Result[count];
+        Parallel.For(0, count, i =>
+        {
+            n[i] = Simulation.Run(bracket, hyperModel, Seed(i));
+            h[i] = Simulation.Run(bracket, hyperModel, Seed(i), hyper: true);
+        });
+        double nLvl = Stats(n.Select(r => (double)r.FinalLevel))[1];
+        double hLvl = Stats(h.Select(r => (double)r.FinalLevel))[1];
+        double nKills = Stats(n.Select(r => (double)r.BossKills))[1];
+        double hKills = Stats(h.Select(r => (double)r.BossKills))[1];
+        double nBtk = Stats(n.Select(r => r.MedianBossKillSeconds))[1];
+        double hBtk = Stats(h.Select(r => r.MedianBossKillSeconds))[1];
+        double nMaxAlive = Stats(n.Select(r => r.MaxBossesAlive))[1];
+        var hMaxAliveStats = Stats(h.Select(r => r.MaxBossesAlive));
+        double nMeanAlive = Stats(n.Select(r => r.MeanBossesAlive))[1];
+        double hMeanAlive = Stats(h.Select(r => r.MeanBossesAlive))[1];
+        double nDowns = Stats(n.Select(r => (double)r.Downs))[1];
+        double hDowns = Stats(h.Select(r => (double)r.Downs))[1];
+        double nGold = Stats(n.Select(r => r.Gold))[1];
+        double hGold = Stats(h.Select(r => r.Gold))[1];
+        bool killsOk = nKills - hKills <= 1;
+        bool levelOk = Math.Abs(hLvl - nLvl) <= 0.10 * nLvl;
+        bool downsOk = nDowns > 0 ? hDowns <= 1.5 * nDowns : hDowns <= 1.0;
+        string row = $"| {bracket.Name} | {nLvl:F0} → {hLvl:F0} | {nKills:F1} → {hKills:F1} | {nBtk:F1} → {hBtk:F1} | {nMaxAlive:F0} → {hMaxAliveStats[1]:F0} ({hMaxAliveStats[2]:F0}) | {nMeanAlive:F2} → {hMeanAlive:F2} | {nDowns:F0} → {hDowns:F0} | {nGold:F0} → {hGold:F0} | {(killsOk ? "ok" : "FAIL")}/{(levelOk ? "ok" : "FAIL")}/{(downsOk ? "ok" : "FAIL")} |";
+        hm.AppendLine(row);
+        Console.WriteLine(row);
+        hyperSummary.Add(new { Bracket = bracket.Name, nLvl, hLvl, nKills, hKills, nBtk, hBtk, nMaxAlive, hMaxAlive = hMaxAliveStats, nMeanAlive, hMeanAlive, nDowns, hDowns, nGold, hGold, killsOk, levelOk, downsOk });
+    }
+    File.WriteAllText(Path.Combine(outDir, "hyper_report.md"), hm.ToString());
+    File.WriteAllText(Path.Combine(outDir, "hyper_report.json"), JsonSerializer.Serialize(hyperSummary, new JsonSerializerOptions { WriteIndented = true }));
+    return;
+}
 var rows = new List<object>();
 var outcomes = new List<object>();
 var voucherRows = new List<VoucherReportRow>();

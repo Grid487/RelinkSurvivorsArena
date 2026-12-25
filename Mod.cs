@@ -71,6 +71,11 @@ public sealed class Mod : IMod
             if (settings.BlockGameInputInMenus) InputBlock.Install(hooks);
             try { _overlay.Install(hooks); }
             catch (Exception error) { Log.Warn($"HUD hook setup failed. {error.Message}"); }
+            _bridge.InstallMainMenuHooks(
+                hooks,
+                () => _bridge.CanInsertMainMenu && _overlay is { IsAvailable: true } && InputBlock.Installed,
+                () => (_director?.HasClaimableUnlocks == true) || !string.IsNullOrEmpty(_updateChecker?.AvailableUpdateVersion),
+                () => $"inTown={_bridge.CanInsertMainMenu},overlay={_overlay?.IsAvailable == true},inputBlock={InputBlock.Installed}");
 
             Log.Info($"Survivors ready. 40a332 on p701, {settings.DurationSeconds}s, enemy limit {settings.EnemyLimit}, " +
                      $"boss limit {settings.BossLimit}, native Conflux UI {settings.UseNativeConfluxUi}.");
@@ -109,7 +114,7 @@ public sealed class Mod : IMod
         var hud = _director!.Tick(bridge, seconds, command?.Value, _overlay?.IsAvailable == true, trainingCmd);
         var availUpdate = _updateChecker?.AvailableUpdateVersion;
         if (!string.IsNullOrEmpty(availUpdate))
-            hud = hud with { AvailableUpdateVersion = availUpdate, AvailableUpdatePage = _updateChecker?.AvailableUpdatePage };
+            hud = hud with { AvailableUpdateVersion = availUpdate, AvailableUpdatePage = _updateChecker?.AvailableUpdatePage ?? UpdateChecker.DefaultNexusPageUrl };
         var gpuMiB = _overlay?.LocalGpuMemoryMiB ?? 0;
         _telemetry.Observe(bridge.Frame, hud, seconds, gpuMiB, _director.BalanceSnapshot);
         if (hud.Visible && _bridge is not null)
@@ -118,8 +123,8 @@ public sealed class Mod : IMod
             hud = hud with { Diagnostics = _bridge.PopulateDiagnostics(hud.Diagnostics, m.Fps, m.MeanMs, m.P95Ms, m.P99Ms, m.PrivateMiB, m.WorkingMiB, gpuMiB) };
         }
         Volatile.Write(ref _hud, hud);
-        // The overlay's "town" gate: the difficulty selector may also sit over the game's Quest Counter menu.
-        _canOpenMeta = bridge.Frame.CanOpenMeta || hud.ActiveDifficultySelect is not null;
+        // The overlay's "town" gate: the difficulty selector may sit over the Quest Counter menu, and the Hub may open from the native ESC Main Menu.
+        _canOpenMeta = bridge.Frame.CanOpenMeta || bridge.Frame.EscMainMenuOpen || hud.ActiveDifficultySelect is not null;
     }
 
     private static SurvivorSettings ReadSettings(string directory)

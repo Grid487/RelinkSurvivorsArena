@@ -74,6 +74,7 @@ internal sealed class FakeBridge : IGameBridge
     public (int Slot, float Fraction)? LastSetPartyHpFraction { get; private set; }
     public bool Ready { get; set; } = true;
     public bool BlockCombat { get; set; }
+    public bool NativeMenuOpen { get; set; }
     public bool PermanentDefeat { get; set; }
     public bool InTown { get; set; }
     public int PartyCount { get; set; } = 1;
@@ -141,7 +142,8 @@ internal sealed class FakeBridge : IGameBridge
         IsTraining: IsTraining,
         SummonActive: SummonActive,
         NativeMsp: NativeMsp,
-        HasNativeMsp: HasNativeMsp);
+        HasNativeMsp: HasNativeMsp,
+        NativeMenuOpen: NativeMenuOpen);
 
     public void QueueCombatEvent(CombatEvent ev) => _combatEvents.Enqueue(ev);
     public void QueueBulwarkGuardProc(int slot) => _bulwarkGuardProcs.Enqueue(slot);
@@ -320,13 +322,17 @@ internal sealed class FakeBridge : IGameBridge
     }
 
     public bool StageBgmReady { get; set; } = true;
+    public bool FailStageBgmPlay { get; set; }
+    public HashSet<string> FailStageBgmEvents { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string? LastStageBgmOverride { get; private set; }
     public List<string> PlayedStageBgms { get; } = [];
+    public List<string> StageBgmPlayAttempts { get; } = [];
     public int TownBgmRestores { get; private set; }
     public void SetStageBgmOverride(string? eventName) => LastStageBgmOverride = eventName;
     public bool PlayStageBgm(string eventName)
     {
-        if (!StageBgmReady || string.IsNullOrWhiteSpace(eventName)) return false;
+        StageBgmPlayAttempts.Add(eventName);
+        if (!StageBgmReady || string.IsNullOrWhiteSpace(eventName) || FailStageBgmPlay || FailStageBgmEvents.Contains(eventName)) return false;
         PlayedStageBgms.Add(eventName);
         return true;
     }
@@ -375,10 +381,18 @@ internal sealed class FakeBridge : IGameBridge
         ActiveUniquePartyStatuses.Remove((partySlot, statusId));
     }
 
+    public bool EffectLimitReached { get; set; }
+
     public SpellVisualTicket SpawnSpellEffect(MarkerKind spell, Vector3 position, float radius, float attackRate, int level, bool playSound = true)
     {
         if (!Frame.CombatAllowed || Paused)
             throw new InvalidOperationException("Spell effect spawned outside active combat.");
+        if (EffectLimitReached)
+        {
+            var unavailable = new SpellVisualTicket { State = SpellVisualState.Unavailable };
+            VisualTickets.Add(unavailable);
+            return unavailable;
+        }
         SpellEffects.Add((spell, radius, attackRate, level));
         EffectPositions.Add(position);
         if (playSound) SpellSounds.Add((spell, level, position));
@@ -743,7 +757,18 @@ internal sealed class FakeBridge : IGameBridge
     public int WagerAltarsSpawned { get; private set; }
     public int WagerAltarsRetired { get; private set; }
     private int _nextWagerAltarId;
-    public int SpawnWagerAltar(Vector3 position) { WagerAltarsSpawned++; return ++_nextWagerAltarId; }
+    public List<UpgradeId> WarmedAttacks { get; } = [];
+    public List<RuneId> WarmedRunes { get; } = [];
+    public List<HeroMasteryKit> WarmedMasteryKits { get; } = [];
+    public List<uint> WarmedVfxBanks { get; } = [];
+
+    public void WarmupAttackVfx(UpgradeId upgrade) => WarmedAttacks.Add(upgrade);
+    public void WarmupRuneVfx(RuneId rune) => WarmedRunes.Add(rune);
+    public void WarmupMasteryVfx(HeroMasteryKit kit) => WarmedMasteryKits.Add(kit);
+    public void WarmupVfxBank(uint objectId) => WarmedVfxBanks.Add(objectId);
+
+    public Vector3? LastWagerAltarPosition { get; private set; }
+    public int SpawnWagerAltar(Vector3 position) { WagerAltarsSpawned++; LastWagerAltarPosition = position; return ++_nextWagerAltarId; }
     public void RetireWagerAltar(int propId) { if (propId > 0) WagerAltarsRetired++; }
 
     public void InjectSandboxCombatEvent(int partySlot, CombatEventKind kind, bool isCrit, uint attackFlags = 0)

@@ -39,6 +39,7 @@ internal sealed unsafe partial class SurvivorOverlay
         "cmn_icskill_01_*", "cmn_icskill_02_*", "cmn_icskill_03_*", "cmn_icskill_04_*", "cmn_icskill_05_*",
         "shop_gene_flare01_add", "shop_gene_circle01_add", "shop_gene_circle02_add",
         "shop_gene_effect02_add", "shop_gene_effect03_add", "shop_gene_effect04_add",
+        "tlp_bbtl_effect01_add", "tlp_bbtl_effect03_add", "tlp_bbtl_effect04_add", "tlp_bbtl_effect05", // boss arrival cut-in
         "shop_gene_effect05_add", "shop_gene_effect06_add", "shop_gene_particle01_add", "shop_gene_ribbon01",
     ];
 

@@ -17,9 +17,11 @@ namespace ChaosSurvivors;
 ///
 /// While blocked: keyboard/mouse states read released with no motion, buffered DirectInput events are dropped, joysticks
 /// hold a neutral snapshot, XInput pads read neutral with a shifted packet number, toggle-key states are kept. After a
-/// menu closes the block stays on until every key held at close is released (capped at <see cref="ReleaseGateMaxMs"/>),
-/// so the key that closed the menu never arrives at the game as a fresh press. Chains cleanly with Skyfarer Arena's own
-/// blocker when both mods are loaded (each passes through to whatever was in the slot before it).
+/// menu closes the block stays on until every menu key held at close is released (capped at <see cref="ReleaseGateMaxMs"/>),
+/// so the key that closed the menu never arrives at the game as a fresh press. Movement and keys held since before a
+/// paused menu pass through all of this (InputBlock.Held.cs), so the hero never stops for a level-up or a chest. Chains
+/// cleanly with Skyfarer Arena's own blocker when both mods are loaded (each passes through to whatever was in the slot
+/// before it).
 /// </summary>
 internal static unsafe partial class InputBlock
 {
@@ -62,7 +64,7 @@ internal static unsafe partial class InputBlock
     private static readonly object s_snapGate = new();
     private static readonly Dictionary<nint, (int Epoch, byte[] State)> s_joySnapshots = [];
     private static readonly bool[] s_gateKeys = new bool[256];
-    private static bool s_gateSnapTaken;
+    private static volatile bool s_gateSnapTaken;
     private static uint s_gatePad;
 
     private static readonly List<IHook<GetDeviceStateFn>> s_stateHooks = [];
@@ -107,9 +109,11 @@ internal static unsafe partial class InputBlock
     /// <summary>Config switch (<c>BlockGameInputInMenus</c>); off = never block.</summary>
     public static void SetEnabled(bool enabled) => s_enabled = enabled;
 
-    /// <summary>Render thread: a Survivors menu opened or closed.</summary>
-    public static void SetMenuOpen(bool open)
+    /// <summary>Render thread: a Survivors menu opened or closed. <paramref name="handBack"/>: the menu itself is already
+    /// gone and combat runs again, but its closing key is still down, so only movement goes through.</summary>
+    public static void SetMenuOpen(bool open, bool handBack = false)
     {
+        s_handBack = open && handBack;
         if (open)
         {
             if (!s_menuOpen && !s_releaseGate) Interlocked.Increment(ref s_epoch);
@@ -131,9 +135,10 @@ internal static unsafe partial class InputBlock
     }
 
     /// <summary>
-    /// Render thread, every frame: lifts the post-close gate once every key, mouse button and pad control held when the menu
-    /// closed has been released (keys pressed afterwards do not extend it), or after the cap. <paramref name="isHeld"/>
-    /// must read the PHYSICAL key (the overlay binds user32 directly, not through the patched import table).
+    /// Render thread, every frame: lifts the post-close gate once every menu key, mouse button and pad control held when the
+    /// menu closed has been released (keys pressed afterwards do not extend it), or after the cap. Keys no menu reads, and
+    /// keys the game already sees as held, never hold it up. <paramref name="isHeld"/> must read the PHYSICAL key (the
+    /// overlay binds user32 directly, not through the patched import table).
     /// </summary>
     public static void PumpReleaseGate(Func<int, bool> isHeld, Func<uint>? readPad = null)
     {
@@ -141,9 +146,12 @@ internal static unsafe partial class InputBlock
         var pad = readPad?.Invoke() ?? 0u;
         if (!s_gateSnapTaken)
         {
-            for (var vk = 1; vk < 255; vk++) s_gateKeys[vk] = isHeld(vk);
+            Array.Clear(s_gateKeys);
+            foreach (var vk in s_mouseVks) s_gateKeys[vk] = isHeld(vk);
+            foreach (var (vk, _) in s_menuKeys) s_gateKeys[vk] = isHeld(vk) && !ShownKey(vk);
             s_gatePad = pad;
-            s_gateSnapTaken = true;
+            s_gatePad &= ~ShownPad();
+            s_gateSnapTaken = true;   // published last: the input thread reads the two sets above once this is set
         }
         s_gatePad &= pad;   // only controls held at close can extend the gate
         var anyHeld = s_gatePad != 0;
@@ -166,6 +174,7 @@ internal static unsafe partial class InputBlock
     {
         s_menuOpen = false;
         s_releaseGate = false;
+        s_carry = s_handBack = false;
         s_gateSnapTaken = false;
         s_gatePad = 0;
         Interlocked.Exchange(ref s_mouseWheelDelta, 0);
@@ -416,7 +425,7 @@ internal static unsafe partial class InputBlock
     {
         s_inputUpdateHook!.OriginalFunction();
         var menuOpen = s_menuOpen;
-        if (!s_enabled || !(menuOpen || s_releaseGate)) return;
+        if (!MouseWithheld()) return;
         try
         {
             var mouse = *(byte**)s_mouseObjectGlobal;
@@ -473,9 +482,16 @@ internal static unsafe partial class InputBlock
     private static int OnGetDeviceState(IHook<GetDeviceStateFn> hook, nint device, uint cbData, nint data)
     {
         var hr = hook.OriginalFunction(device, cbData, data);
-        if (hr < 0 || data == 0 || !Blocked) return hr;
         try
         {
+            if (cbData == DiKeyboardStateSize)
+            {
+                if (hr < 0 || data == 0) { ForgetKeyboard(); return hr; }
+                if (Blocked) NoteBlocked();
+                FilterKeyboard((byte*)data);
+                return hr;
+            }
+            if (hr < 0 || data == 0 || !Blocked) return hr;
             if (s_menuOpen && cbData is DiMouseStateSize or DiMouseState2Size)
                 CaptureNativeMouseWheel(*(int*)((byte*)data + 8));
             NoteBlocked();
@@ -509,16 +525,21 @@ internal static unsafe partial class InputBlock
         return hr;
     }
 
-    /// <summary>Keyboard/mouse: all released, no motion. Other devices (DirectInput controllers): a per-device neutral
-    /// snapshot taken at the first blocked read (buttons released, POV hats centred, axes as they rested).</summary>
+    /// <summary>Mouse: all released, no motion. Other devices (DirectInput controllers): a per-device neutral snapshot
+    /// taken at the first blocked read (buttons released, POV hats centred, axes as they rested), with the real left
+    /// stick while movement carries through. Keyboards go through <see cref="FilterKeyboard"/> instead.</summary>
     internal static void NeutralizeDeviceState(nint device, nint dataPtr, int size)
     {
         var data = (byte*)dataPtr;
-        if (size is DiKeyboardStateSize or DiMouseStateSize or DiMouseState2Size || size <= 0)
+        if (size is DiMouseStateSize or DiMouseState2Size || size <= 0)
         {
-            if (size > 0) new Span<byte>(data, size).Clear();
+            if (size > 0 && MouseWithheld()) new Span<byte>(data, size).Clear();
             return;
         }
+        var menuOpen = s_menuOpen;
+        if (!menuOpen && s_gateSnapTaken && s_gatePad == 0) return;   // the closing press came from another device
+        var carryStick = size is DiJoyStateSize or DiJoyState2Size && MovementLive(menuOpen);
+        var leftStick = carryStick ? *(long*)data : 0;                // DIJOYSTATE lX, lY
         var epoch = Volatile.Read(ref s_epoch);
         byte[] snap;
         lock (s_snapGate)
@@ -537,6 +558,7 @@ internal static unsafe partial class InputBlock
             snap = entry.State;
         }
         snap.AsSpan().CopyTo(new Span<byte>(data, size));
+        if (carryStick) *(long*)data = leftStick;
     }
 
     // ---- exe import detours (game threads) ----
@@ -544,7 +566,7 @@ internal static unsafe partial class InputBlock
     [UnmanagedCallersOnly]
     private static short GetAsyncKeyStateDetour(int vk)
     {
-        if (Blocked) { NoteBlocked(); return 0; }
+        if (KeyWithheld(vk)) { NoteBlocked(); return 0; }
         return s_getAsyncKeyState(vk);
     }
 
@@ -552,7 +574,7 @@ internal static unsafe partial class InputBlock
     private static short GetKeyStateDetour(int vk)
     {
         var real = s_getKeyState(vk);
-        return Blocked ? (short)(real & 0x0001) : real;   // keep only the toggle bit (Caps/Num/Scroll lock)
+        return KeyWithheld(vk) ? (short)(real & 0x0001) : real;   // keep only the toggle bit (Caps/Num/Scroll lock)
     }
 
     [UnmanagedCallersOnly]
@@ -560,7 +582,8 @@ internal static unsafe partial class InputBlock
     {
         var ok = s_getKeyboardState(state);
         if (ok != 0 && state != null && Blocked)
-            for (var i = 0; i < 256; i++) state[i] &= 0x01;
+            for (var i = 0; i < 256; i++)
+                if (KeyWithheld(i)) state[i] &= 0x01;
         return ok;
     }
 
@@ -568,12 +591,8 @@ internal static unsafe partial class InputBlock
     private static uint XInputGetStateDetour(uint index, byte* state)
     {
         var rc = s_xinputGetState(index, state);
-        if (rc == 0 && state != null && Blocked)
-        {
-            // XINPUT_STATE { DWORD dwPacketNumber; XINPUT_GAMEPAD { WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } }
-            *(uint*)state = unchecked(*(uint*)state + 0x40000000u);
-            new Span<byte>(state + 4, 12).Clear();
-        }
+        if (rc == 0 && state != null) FilterPad(index, state);
+        else ForgetPad(index);
         return rc;
     }
 

@@ -1,4 +1,12 @@
 Chaos++ Survivors (Nexus page: Relink Survivors Arena)
 
-1.0.0
-- First public release, for Granblue Fantasy: Relink 2.1.1.
+1.0.0 - First public release
+- New offline Chaos++ survival quest on The Forgotten Sky for Granblue Fantasy: Relink 2.1.1, playable alone or with up to three AI party members and up to 300 enemies at once.
+- 30-minute standard runs with 7 bosses arriving every 4 minutes (each with its own arrival cut-in), plus 15-minute Hyper mode at twice the pace with a boss every 2 minutes, chests every 45 seconds, full-HP enemies that deal +15% damage and attack faster, 2x XP and 1.5x gold.
+- Four difficulties (Standard, Very Hard, Insanity and Ultimate) chosen when ordering the quest; clearing one unlocks the next.
+- 16 auto-cast attacks and 13 passives (hold 6 of each per run), with evolutions at Lv 5, the Proto Bahamut fusion from two evolved attacks, and its Transcendent Blue evolution.
+- In-arena shops and events: Sierokarte (13 Runes up to 5 stars for Rupies), Historiath (3 Skill Masteries with 3 tiers each for all 29 playable heroes plus a fallback set for modded playable bosses, for MSP), Rolan (Passive EX promotions, passive substats and evolved-spell augments graded C to S++ for Transmarvel Vouchers), Altars of Fortune (run-gold wagers), timed and boss chests, Supply Vaults and Golden Slimes.
+- Town Hub in Folca and Seedhollow, opened from the Chaos++ Survivors row in the ESC Main Menu (with a badge for claimable unlocks or mod updates, and right-click to return) or with F4: 12 permanent upgrades, a Gold Exchange for Rupies, MSP and materials, full build references, 24 claimable unlocks and 22 selectable battle music tracks.
+- Training mode beside Sir Barrold (F5) to try spells, passives, Runes, Masteries, shops and events for free.
+- Held movement carries through level-up, chest and shop menus so your hero keeps running when combat resumes.
+- Adds its own quest rows at startup so it works beside Chaos++ Skyfarer Arena and Playable Bosses in any load order.

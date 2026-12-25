@@ -424,7 +424,7 @@ internal sealed partial class SurvivorOverlay
             DrawDamask(dl, c, 535 * s, 330 * s, Fade(InkGold, 0.16f), 1.6f * s);
             DrawRolanPortrait(dl, c, 88 * s, s);
             string title = locked ? "Not open yet" : spellTab ? "No evolved spells" : "No passives yet";
-            string hint = locked ? "Substats and augments open when 10:00 remains." : spellTab
+            string hint = locked ? "Substats and augments open later in the run." : spellTab
                 ? "Evolve a spell with its catalyst before rolling an augment." : "Choose a passive at level-up, then visit Rolan again.";
             Center(dl, _title, Font.Title40 * s, P(830, 550), Ink, title);
             Center(dl, _body, Font.Head24 * s, P(830, 620), InkSoft, hint);

@@ -22,6 +22,9 @@ internal sealed class RunDirector
     private const int RetryLimit = 3;
     private const int XpPickupSfxCooldownTicks = 4;
 
+    private int PaceFactor => _runHyper ? HyperMode.Pace : 1;
+    private int MerchantStayTicks => _runSpec.MerchantStaySeconds * TicksPerSecond;
+
     private const string SfxXpPickup = UiCue.Move;
     private const string SfxLevelUp = UiCue.Open;
     private const string SfxMenuClose = UiCue.Close;
@@ -35,7 +38,8 @@ internal sealed class RunDirector
     private readonly PendingRewardStore _payouts;
     private readonly Queue<TreasureCeremony> _treasureQueue = new();
     private readonly List<HudMarker> _markers = new(144);
-    private readonly int _duration;
+    private readonly int _baseDuration;
+    private int _duration;
     private readonly int _enemyLimit;
     private readonly int _bossLimit;
     private RunPhase _phase;
@@ -69,6 +73,7 @@ internal sealed class RunDirector
     private SpellScheduler? _spells;
     private readonly RuneLoadout _runes = new();
     private readonly SkillMasteryLoadout _masteries = new();
+    private OwnedVfxWarmupTracker _vfxWarmup;
     private readonly ShopSession _shopSession = new();
     private readonly RolanState _rolan = new();
     private readonly CombatEvent[] _combatEventBuffer = new CombatEvent[64];
@@ -111,6 +116,8 @@ internal sealed class RunDirector
     private WagerCeremony? _activeWagerCeremony;
     private int _wagerCeremonyId;
     private int _activeTicks;
+    private int _bossCutInId;
+    private BossCutInState? _bossCutIn;
     private int _nextXpSfxTick;
     private double _lastEventCueWallTime = double.NegativeInfinity;
     private int _nextRareTreasureTick;
@@ -120,6 +127,7 @@ internal sealed class RunDirector
     private int _runSyncedChests;
     private int _runSyncedEvolutions;
     private int _runSyncedRunes;
+    private bool _runSyncedVictory;
     private int _lastUnlockEvalTick;
     private readonly Queue<(UnlockDef Def, UnlockToastKind Kind)> _unlockToastQueue = new();
     private UnlockToastView? _activeUnlockToast;
@@ -148,8 +156,15 @@ internal sealed class RunDirector
     private bool? _damageAvailable;
     private int _previousDefeated;
     private bool _metaOpen;
+    private bool _metaOpenedFromNativeMenu;
+    private volatile bool _hasClaimableUnlocks;
+    public bool HasClaimableUnlocks => _settings.EnforceUnlocks && _hasClaimableUnlocks;
+    private void SyncClaimableBadge() => _hasClaimableUnlocks = _profile.ClaimableIds.Count > 0;
     private QuestDifficulty _selectedDifficulty = QuestDifficulty.Standard;
     private QuestDifficulty _runDifficulty = QuestDifficulty.Standard;
+    private bool _selectedHyper;
+    private bool _runHyper;
+    private DifficultySpec _runSpec = DifficultyCatalog.Get(QuestDifficulty.Standard);
     private bool _difficultySelectOpen;
     private int _difficultyPromptId;
     private bool _difficultyFromQuestCounter;
@@ -161,6 +176,8 @@ internal sealed class RunDirector
     private readonly StageMusicPlaylist _stageMusic = new();
     private RunRandom? _stageMusicRng;
     private bool _stageMusicStarted;
+    private double _nextMusicRetryWallTime;
+    private readonly HashSet<string> _failedMusicLogged = new(StringComparer.OrdinalIgnoreCase);
     private string? _musicPreviewingId;
     private string _musicMessage = "Pick 1 track to loop all run, or multiple tracks to shuffle as each finishes.";
     private int _musicMessageKind;
@@ -175,10 +192,12 @@ internal sealed class RunDirector
     {
         _settings = settings;
         _log = log;
-        _duration = Math.Clamp(settings.DurationSeconds, 1, DefaultDurationSeconds);
+        _baseDuration = Math.Clamp(settings.DurationSeconds, 1, DefaultDurationSeconds);
+        _duration = _baseDuration;
         _enemyLimit = Math.Clamp(settings.EnemyLimit, 2, 300);
         _bossLimit = Math.Clamp(settings.BossLimit, 1, _enemyLimit - 1);
         _profile = new MetaProfileStore(modDirectory, log);
+        SyncClaimableBadge();
         _payouts = new PendingRewardStore(modDirectory, _profile, log);
         _sandbox = new TrainingSandbox(_profile, () => ++_requestId, log);
     }
@@ -192,23 +211,26 @@ internal sealed class RunDirector
         var frame = game.Frame;
         if (!frame.InQuest)
         {
-            LeaveScope(game);
+            LeaveScope(game, clearMusicPreview: frame.IsTraining);
             if (frame.IsTraining)
             {
                 _metaOpen = false;
+                _metaOpenedFromNativeMenu = false;
                 return _sandbox.Tick(game, frame, elapsed, command, trainingCommand, upgradeUiAvailable);
             }
             _sandbox.Leave(game);
-            return Town(game, frame.CanOpenMeta && upgradeUiAvailable,
+            return Town(game, (frame.CanOpenMeta || frame.EscMainMenuOpen) && upgradeUiAvailable,
                 (frame.CanOpenMeta || frame.CanPickDifficulty) && upgradeUiAvailable, command);
         }
 
         _sandbox.Leave(game);
         _metaOpen = false;
-        // A difficulty prompt means nothing once the quest is running: drop it so it cannot reopen back in town.
+        _metaOpenedFromNativeMenu = false;
+        // A difficulty prompt or native menu open request means nothing once the quest is running.
         _difficultySelectOpen = false;
         _difficultyFromQuestCounter = false;
         game.TryConsumeQuestCounterPrompt();
+        game.TryConsumeNativeMenuOpen();
         if (_musicPreviewingId is not null)
         {
             _musicPreviewingId = null;
@@ -244,6 +266,10 @@ internal sealed class RunDirector
             Finish(game, RunPhase.Defeat);
             return Snapshot(game, frame);
         }
+        // Music keeps playing natively through loading, shops, drafts, briefing, Esc and fades: advance it
+        // once per real in-quest frame on every path, never in the combat catch-up loop or after Finish.
+        AdvanceStageMusic(game, seconds);
+
         if (!frame.Ready)
         {
             if (_encounters is not null)
@@ -259,16 +285,11 @@ internal sealed class RunDirector
         {
             _phase = RunPhase.Staging;
             if (frame.CombatAllowed)
-            {
-                EnsureStageBgmStarted(game);
                 _stageElapsed += elapsed;
-            }
             if (_stageElapsed + 1e-9 >= StagingSeconds)
                 StartCombat(game);
             return Snapshot(game, frame);
         }
-
-        EnsureStageBgmStarted(game);
 
         // Advance once per real frame, never in the combat catch-up loop. The command
         // for an expired modal is discarded, not delivered to the next UI or combat.
@@ -278,15 +299,9 @@ internal sealed class RunDirector
         bool wasPaused = _pauseOwned;
         ReportDamageStatus(game.CanDamage && frame.PlayerAttack > 0);
         UpdateUpgrades(game, command, upgradeUiAvailable, frame.CombatAllowed);
+        _vfxWarmup.Sync(game, frame, _progression, _runes, _masteries, _rolan);
         if (frame.CombatAllowed && !wasPaused && !_pauseOwned && !_briefingOpen && !_wagerOpen && _activeWagerCeremony is null)
         {
-            if (_stageMusicStarted && _stageMusicRng is not null &&
-                _stageMusic.Advance(elapsed, _stageMusicRng, out var rotatedTrack) && rotatedTrack is { } nextTrack)
-            {
-                game.SetStageBgmOverride(nextTrack.EventName);
-                game.PlayStageBgm(nextTrack.EventName);
-                _log($"stage bgm: rotated to {nextTrack.Title} ({nextTrack.EventName}, {nextTrack.DurationSeconds:0.0}s)");
-            }
             if (frame.SummonsRefreshed)
             {
                 PlayEventCue(game);
@@ -303,6 +318,7 @@ internal sealed class RunDirector
                 if (_pauseOwned || _briefingOpen || _wagerOpen || _activeWagerCeremony is not null || _phase == RunPhase.Victory)
                     break;
             }
+            _vfxWarmup.Sync(game, frame, _progression, _runes, _masteries, _rolan);
         }
         return Snapshot(game, frame);
     }
@@ -311,11 +327,16 @@ internal sealed class RunDirector
     {
         _shopSession.Close();
         _profile.Refresh();
+        SyncClaimableBadge();
+        LatchRunMode();
+        _bossCutIn = null;
         int musicSeed = _settings.Seed.HasValue ? unchecked(_settings.Seed.Value ^ 0x2B49A71D) : RandomNumberGenerator.GetInt32(int.MaxValue);
         _stageMusicRng = new RunRandom(musicSeed);
-        var initialTrack = _stageMusic.BeginRun(_profile.StageMusicIds, _stageMusicRng);
+        _stageMusic.BeginRun(_profile.StageMusicIds, _stageMusicRng);
         _stageMusicStarted = false;
-        game.SetStageBgmOverride(initialTrack.EventName);
+        _nextMusicRetryWallTime = 0;
+        _failedMusicLogged.Clear();
+        game.SetStageBgmOverride(null);
         _balanceScope++;
         _nativeDamage = 0;
         _peakIncomingHit = 0;
@@ -344,6 +365,7 @@ internal sealed class RunDirector
         _runSyncedChests = 0;
         _runSyncedEvolutions = 0;
         _runSyncedRunes = 0;
+        _runSyncedVictory = false;
         _lastUnlockEvalTick = 0;
         _bannerText = string.Empty;
         _bannerKind = 0;
@@ -363,6 +385,7 @@ internal sealed class RunDirector
         _treasureQueue.Clear();
         _runes.Reset();
         _masteries.Reset();
+        _vfxWarmup.Reset();
         _rolan.Reset();
         _rolanRng = null;
         _rolanBeaconId = 0;
@@ -404,14 +427,15 @@ internal sealed class RunDirector
     private void StartCombat(IGameBridge game)
     {
         _profile.Refresh();
-        _runDifficulty = DifficultyCatalog.IsUnlocked(_selectedDifficulty, _profile.HighestDifficultyUnlocked, _settings.EnforceUnlocks)
-            ? _selectedDifficulty
-            : QuestDifficulty.Standard;
-        var difficulty = DifficultyCatalog.Get(_runDifficulty);
+        SyncClaimableBadge();
+        LatchRunMode();
+        var difficulty = _runSpec;
+        int pace = PaceFactor;
         int seed = _settings.Seed ?? RandomNumberGenerator.GetInt32(int.MaxValue);
         _currentSeed = seed;
         _random = new RunRandom(seed);
-        _encounters = new Encounters(_random, _enemyLimit, _bossLimit, () => ++_requestId, _log, difficulty.EnemyHpMultiplier);
+        _encounters = new Encounters(_random, _enemyLimit, _bossLimit, () => ++_requestId, _log, difficulty.EnemyHpMultiplier,
+            pace, _runHyper ? HyperMode.BossHpMultiplier : 1f, _runHyper ? HyperMode.MobHpMultiplier : 1f);
         _progression = new Progression(_random, _profile.Snapshot, _profile.ChestPity, unchecked(seed ^ 0x51F7D23D))
         {
             Rolan = _rolan,
@@ -420,32 +444,48 @@ internal sealed class RunDirector
         _runes.IsRuneUnlocked = id => UnlockCatalog.IsRuneUnlocked(id, _profile.UnlockedIds, _settings.EnforceUnlocks);
         _rolan.Reset();
         _rolanRng = new RunRandom(unchecked(seed ^ 0x61B4A219));
-        _fieldEvents = new FieldEvents(new RunRandom(unchecked(seed ^ 0x7A2B9C11)), () => ++_requestId, _log, difficulty.EnemyHpMultiplier);
+        _fieldEvents = new FieldEvents(new RunRandom(unchecked(seed ^ 0x7A2B9C11)), () => ++_requestId, _log, difficulty.EnemyHpMultiplier,
+            pace, _runHyper ? HyperMode.MobHpMultiplier : 1f);
         _wagers = new WagerSystem(new RunRandom(unchecked(seed ^ 0x3C9E2F51)));
         _pickups = new PickupField();
         _spells = new SpellScheduler(_enemyLimit);
         _phase = RunPhase.Combat;
+        _vfxWarmup.Reset();
+        _vfxWarmup.Sync(game, game.Frame, _progression, _runes, _masteries, _rolan);
         game.SetDifficultyModifiers(difficulty.EnemyDamageMultiplier, difficulty.EnemyCoolTimeRate, difficulty.ExtraMobAttackTokens);
-        _log($"run combat id={_runId:N} seed={seed} duration={_duration}s actors={_enemyLimit} bosses={_bossLimit} difficulty={_runDifficulty}");
+        _log($"run combat id={_runId:N} seed={seed} duration={_duration}s actors={_enemyLimit} bosses={_bossLimit} difficulty={_runDifficulty} hyper={_runHyper}");
     }
 
-    private float CurrentRewardsMultiplier => DifficultyCatalog.Get(_runDifficulty).RewardsMultiplier;
+    private void LatchRunMode()
+    {
+        _runDifficulty = DifficultyCatalog.IsUnlocked(_selectedDifficulty, _profile.HighestDifficultyUnlocked, _settings.EnforceUnlocks)
+            ? _selectedDifficulty
+            : QuestDifficulty.Standard;
+        _runHyper = _selectedHyper;
+        _duration = _runHyper ? HyperMode.RunDurationSecondsFor(_baseDuration) : _baseDuration;
+        _runSpec = DifficultyCatalog.Get(_runDifficulty, _runHyper);
+    }
+
+    private float CurrentRewardsMultiplier => _runSpec.RewardsMultiplier;
+
+    private float CurrentXpMultiplier => CurrentRewardsMultiplier * (_runHyper ? HyperMode.XpMultiplier : 1f);
+    private float CurrentGoldMultiplier => CurrentRewardsMultiplier * (_runHyper ? HyperMode.GoldMultiplier : 1f);
 
     private int ScaleRewardXp(int baseXp)
     {
-        float multiplier = CurrentRewardsMultiplier;
+        float multiplier = CurrentXpMultiplier;
         return multiplier > 1.001f ? (int)Math.Round(baseXp * (double)multiplier) : baseXp;
     }
 
     private int ScaleRewardGold(int baseGold)
     {
-        float multiplier = CurrentRewardsMultiplier;
+        float multiplier = CurrentGoldMultiplier;
         return multiplier > 1.001f ? (int)Math.Round(baseGold * (double)multiplier) : baseGold;
     }
 
     private long ScaleRewardGold(long baseGold)
     {
-        float multiplier = CurrentRewardsMultiplier;
+        float multiplier = CurrentGoldMultiplier;
         return multiplier > 1.001f ? (long)Math.Round(baseGold * (double)multiplier) : baseGold;
     }
 
@@ -459,13 +499,19 @@ internal sealed class RunDirector
         progression.CurrentTick = _activeTicks;
         progression.ActivePartyCount = Math.Max(1, frame.PartyCount);
         encounters.Observe(game, frame.PlayerPosition, _activeTicks);
+        int scheduleTick = _activeTicks * PaceFactor;
         int rareTreasureThreshold = (int)Math.Round(Math.Clamp(35f * progression.Luck, 35f, 150f));
+        int effectiveRareThreshold = _runHyper
+            ? Math.Min(HyperMode.RareTreasureMaxThresholdPer10000, rareTreasureThreshold * HyperMode.RareTreasureChanceMultiplier)
+            : rareTreasureThreshold;
+        int timedTreasureIntervalTicks = _runHyper ? HyperMode.TimedChestIntervalSeconds * TicksPerSecond : TimedTreasureIntervalTicks;
+        int rareTreasureCooldownTicks = _runHyper ? HyperMode.RareTreasureCooldownSeconds * TicksPerSecond : RareTreasureCooldownTicks;
         int mobKills = 0;
         int bossKills = 0;
         foreach (var enemy in encounters.Deaths)
         {
             // XP gain paced for 30-minute runs (7 boss slots -> 36..72 XP; mob XP steps every 75s up to 16 XP/mob at 30:00).
-            int baseExperience = enemy.BossSlot > 0 ? 30 + 6 * enemy.BossSlot : Math.Max(2, (8 + _activeTicks / (75 * TicksPerSecond)) / 2);
+            int baseExperience = enemy.BossSlot > 0 ? 30 + 6 * enemy.BossSlot : Math.Max(2, (8 + scheduleTick / (75 * TicksPerSecond)) / 2);
             pickups.DropGem(enemy.Position, ScaleRewardXp(baseExperience), game, _activeTicks);
             if (enemy.BossSlot > 0)
             {
@@ -479,10 +525,10 @@ internal sealed class RunDirector
             }
             if (enemy.BossSlot > 0)
                 pickups.DropTreasure(enemy.Position, ScaleRewardGold(18 + 4 * enemy.BossSlot), game, _activeTicks);
-            else if (_activeTicks >= _nextRareTreasureTick && _random!.Next(10_000) < rareTreasureThreshold)
+            else if (_activeTicks >= _nextRareTreasureTick && _random!.Next(10_000) < effectiveRareThreshold)
             {
-                _nextRareTreasureTick = _activeTicks + RareTreasureCooldownTicks;
-                pickups.DropTreasure(enemy.Position, ScaleRewardGold(18 + 3 * (_activeTicks / TimedTreasureIntervalTicks)), game, _activeTicks);
+                _nextRareTreasureTick = _activeTicks + rareTreasureCooldownTicks;
+                pickups.DropTreasure(enemy.Position, ScaleRewardGold(18 + 3 * (scheduleTick / TimedTreasureIntervalTicks)), game, _activeTicks);
             }
         }
         if (mobKills > 0 || bossKills > 0)
@@ -500,7 +546,7 @@ internal sealed class RunDirector
         if (_fieldEvents.VaultTriggeredThisTick && Encounters.ValidPosition(frame.PlayerPosition))
         {
             Vector3 vaultPos = PickTimedTreasurePosition(frame.PlayerPosition, chestDropDistance);
-            int vaultGold = ScaleRewardGold(38 + 4 * (_activeTicks / TimedTreasureIntervalTicks));
+            int vaultGold = ScaleRewardGold(38 + 4 * (scheduleTick / TimedTreasureIntervalTicks));
             pickups.DropTreasure(vaultPos, vaultGold, game, _activeTicks);
             PlayEventCue(game);
             SetBanner("SUPPLY VAULT  ·  Kill milestone chest dropped!", kind: 2);
@@ -515,7 +561,7 @@ internal sealed class RunDirector
         {
             int mimicBaseGold = _fieldEvents.LastMimicGoldBase;
             _gold += ScaleRewardGold(progression.GoldReward(mimicBaseGold));
-            pickups.DropTreasure(_fieldEvents.MimicPosition, ScaleRewardGold(40 + 4 * (_activeTicks / TimedTreasureIntervalTicks)), game, _activeTicks, guaranteeTriple: true);
+            pickups.DropTreasure(_fieldEvents.MimicPosition, ScaleRewardGold(40 + 4 * (scheduleTick / TimedTreasureIntervalTicks)), game, _activeTicks, guaranteeTriple: true);
             _fever.AddCharge(FeverState.MimicKillGain);
             if (_fever.JustIgnited)
             {
@@ -530,14 +576,16 @@ internal sealed class RunDirector
 
         if (_duration >= 180)
         {
-            if (_activeTicks == (_duration - 90) * TicksPerSecond && !_finaleTriggered)
+            int finaleSeconds = _runHyper ? HyperMode.FinaleSeconds : 90;
+            int finalVaultSeconds = _runHyper ? HyperMode.FinalVaultSecondsBeforeEnd : 60;
+            if (_activeTicks == (_duration - finaleSeconds) * TicksPerSecond && !_finaleTriggered)
             {
                 _finaleTriggered = true;
-                _fever.ForceIgnite(90f);
+                _fever.ForceIgnite(finaleSeconds);
                 PlayEventCue(game);
-                SetBanner("SKYFALL FINALE  ·  90 SECONDS TO SURVIVE!", kind: 3);
+                SetBanner($"SKYFALL FINALE  ·  {finaleSeconds} SECONDS TO SURVIVE!", kind: 3);
             }
-            if (_activeTicks == (_duration - 60) * TicksPerSecond && !_finalVaultDropped && Encounters.ValidPosition(frame.PlayerPosition))
+            if (_activeTicks == (_duration - finalVaultSeconds) * TicksPerSecond && !_finalVaultDropped && Encounters.ValidPosition(frame.PlayerPosition))
             {
                 _finalVaultDropped = true;
                 Vector3 vaultPos = PickTimedTreasurePosition(frame.PlayerPosition, chestDropDistance);
@@ -546,10 +594,10 @@ internal sealed class RunDirector
             }
         }
 
-        if (_activeTicks % TimedTreasureIntervalTicks == 0 && Encounters.ValidPosition(frame.PlayerPosition))
+        if (_activeTicks % timedTreasureIntervalTicks == 0 && Encounters.ValidPosition(frame.PlayerPosition))
         {
             Vector3 chestPos = PickTimedTreasurePosition(frame.PlayerPosition, chestDropDistance);
-            int chestGold = ScaleRewardGold(23 + 4 * (_activeTicks / TimedTreasureIntervalTicks));
+            int chestGold = ScaleRewardGold(23 + 4 * (scheduleTick / TimedTreasureIntervalTicks));
             pickups.DropTreasure(chestPos, chestGold, game, _activeTicks);
             _log($"timed treasure dropped active={_activeTicks / TicksPerSecond}s gold={chestGold}");
         }
@@ -557,7 +605,7 @@ internal sealed class RunDirector
         if (_wagers is not null && _activeTicks > 0 && !_wagerOpen &&
             UnlockCatalog.IsEncounterUnlocked(UnlockCatalog.EncounterWager, _profile.UnlockedIds, _settings.EnforceUnlocks))
         {
-            _wagers.Step(frame.PlayerPosition, _activeTicks, _duration, pos => PickTimedTreasurePosition(pos, 15f));
+            _wagers.Step(frame.PlayerPosition, _activeTicks, _duration, pos => PickTimedTreasurePosition(pos, 15f), PaceFactor);
             if (_wagers.AltarAppearedThisTick)
             {
                 RetireActiveWagerAltar(game);
@@ -649,6 +697,7 @@ internal sealed class RunDirector
             return;
         }
 
+        progression.BossesDefeated = encounters.BossesDefeated;
         UpdateUpgrades(game, null, upgradeUiAvailable, combatAllowed: true);
         if (_pauseOwned || _wagerOpen || _activeWagerCeremony is not null)
             return;
@@ -657,10 +706,16 @@ internal sealed class RunDirector
         if (encounters.BossSpawnedThisTick)
         {
             game.PlayUiSound(UiCue.BossArrival);
-            string bossLabel = encounters.LastSpawnedBossPartnerModel != 0
-                ? $"{Encounters.BossName(encounters.LastSpawnedBossModel)} & {Encounters.BossName(encounters.LastSpawnedBossPartnerModel)}"
-                : Encounters.BossName(encounters.LastSpawnedBossModel);
-            SetBanner($"BOSS APPROACHING  ·  {bossLabel} (Lv.{encounters.LastSpawnedBossLevel})", kind: 1);
+            int partnerModel = encounters.LastSpawnedBossPartnerModel;
+            _bossCutIn = new BossCutInState(
+                ++_bossCutInId,
+                encounters.LastSpawnedBossModel,
+                Encounters.BossName(encounters.LastSpawnedBossModel),
+                partnerModel,
+                partnerModel != 0 ? Encounters.BossName(partnerModel) : null,
+                encounters.LastSpawnedBossLevel,
+                encounters.LastSpawnedBossSlot,
+                Encounters.BossSlotCount);
         }
 
         ReadOnlySpan<LiveEnemy> liveEnemies = encounters.Live;
@@ -692,6 +747,7 @@ internal sealed class RunDirector
                     break;
                 }
         _bossesDefeated = encounters.BossesDefeated;
+        progression.BossesDefeated = encounters.BossesDefeated;
         _lastBossTtk = encounters.LastBossTtkTicks * TickSeconds;
         _averageBossTtk = _bossesDefeated > 0 ? encounters.TotalBossTtkTicks * TickSeconds / _bossesDefeated : 0;
         _runes.ProcessCombatEvents(game, frame, progression, liveEnemies, encounters.Deaths, eventSpan, _activeTicks, _log);
@@ -767,6 +823,7 @@ internal sealed class RunDirector
             RetireActiveWagerAltar(game);
             while (progression.PendingChoices > 0)
             {
+                progression.BossesDefeated = _encounters?.BossesDefeated ?? _bossesDefeated;
                 if (progression.Cards.Length == 0 && !progression.Offer())
                     break;
                 if (progression.Select(0) && progression.LastGoldAward > 0)
@@ -902,7 +959,7 @@ internal sealed class RunDirector
                     if (activeCommand is { } rCmd && rCmd.OfferId == _rolanShopId)
                     {
                         var voucher = EnsureTransmarvelVoucher(game);
-                        bool phase2 = DifficultyCatalog.IsRolanPhase2Unlocked(DifficultyCatalog.Get(_runDifficulty), _activeTicks, _duration);
+                        bool phase2 = DifficultyCatalog.IsRolanPhase2Unlocked(_runSpec, _activeTicks, _duration);
                         bool changed = false;
                         string msg = _rolanShopMessage;
                         int kind = _rolanShopMessageKind;
@@ -932,7 +989,7 @@ internal sealed class RunDirector
                                 game.PlayUiSound(changed ? UiCue.Toggle : SfxRefused);
                                 break;
                             case HudAction.RolanRollSubstats:
-                                changed = _rolan.TryRollSubstats(rCmd.Choice, phase2, progression, game, voucher.ItemId, _rolanRng!, out msg, out kind);
+                                changed = _rolan.TryRollSubstats(rCmd.Choice, phase2, progression, game, voucher.ItemId, _rolanRng!, out msg, out kind, SecondsUntilRolanPhase2Exact(_runSpec));
                                 if (changed)
                                 {
                                     _shopSession.CompletePurchase();
@@ -946,7 +1003,7 @@ internal sealed class RunDirector
                                 if (changed) SyncPartyMemberMods(game, game.Frame);
                                 break;
                             case HudAction.RolanRollSpellMod:
-                                changed = _rolan.TryRollSpellMod(rCmd.Choice, phase2, progression, game, voucher.ItemId, _rolanRng!, out msg, out kind);
+                                changed = _rolan.TryRollSpellMod(rCmd.Choice, phase2, progression, game, voucher.ItemId, _rolanRng!, out msg, out kind, SecondsUntilRolanPhase2Exact(_runSpec));
                                 if (changed)
                                 {
                                     _shopSession.CompletePurchase();
@@ -1291,6 +1348,7 @@ internal sealed class RunDirector
         game.SetStageBgmOverride(null);
         _stageMusic.Reset();
         _stageMusicStarted = false;
+        _nextMusicRetryWallTime = 0;
         CloseNativeConflux(game);
         CloseSierokarteShop(game);
         RetireActiveSierokarte(game);
@@ -1301,6 +1359,7 @@ internal sealed class RunDirector
         RetireActiveWagerAltar(game);
         _masteries.ClearAllNativeStatuses(game);
         _briefingOpen = false;
+        _bossCutIn = null;
         _wagerOpen = false;
         _activeWagerCeremony = null;
         _activeTreasure = null;
@@ -1322,17 +1381,21 @@ internal sealed class RunDirector
         if (outcome is RunPhase.Victory or RunPhase.Defeat)
         {
             int bossesDelta = Math.Max(0, _bossesDefeated - _runSyncedBosses);
+            int victoryDelta = outcome == RunPhase.Victory && !_runSyncedVictory ? 1 : 0;
             if (_profile.TrySaveRunMeta(_progression!.ChestPity, mimicsSlain, _gold,
-                bossesDefeatedAdded: bossesDelta, wagerWin: _wagers?.BestWin ?? 0))
+                bossesDefeatedAdded: bossesDelta, wagerWin: _wagers?.BestWin ?? 0, victoriesAdded: victoryDelta))
+            {
                 _runSyncedBosses = _bossesDefeated;
+                if (victoryDelta > 0) _runSyncedVictory = true;
+            }
         }
         EvaluateUnlocks(game, forcePersist: true, isVictory: outcome == RunPhase.Victory);
         if (outcome == RunPhase.Victory)
         {
             _profile.TryRecordDifficultyClear(_runDifficulty);
-            var difficulty = DifficultyCatalog.Get(_runDifficulty);
+            var difficulty = _runSpec;
             _victorySummary = new RunHighlightSummary(
-                Rank: RewardOdds.GradeRunRank(_gold),
+                Rank: RewardOdds.GradeRunRank(_runHyper ? (long)Math.Round(_gold / HyperMode.ExpectedGoldFractionOfNormal) : _gold),
                 TotalGold: _gold,
                 PreviousBestGold: previousBestGold,
                 IsNewBestGold: _gold > previousBestGold && _gold > 0,
@@ -1349,7 +1412,8 @@ internal sealed class RunDirector
                 WagerPushes: _wagers?.Pushes ?? 0,
                 WagerBusts: _wagers?.Busts ?? 0,
                 Difficulty: _runDifficulty,
-                RewardsMultiplier: difficulty.RewardsMultiplier);
+                RewardsMultiplier: difficulty.RewardsMultiplier,
+                Hyper: _runHyper);
             _victoryShownWallTime = _wallTime;
             _victoryDismissed = false;
         }
@@ -1379,25 +1443,77 @@ internal sealed class RunDirector
         _metaOpen = false;
     }
 
+    private void AdvanceStageMusic(IGameBridge game, double seconds)
+    {
+        if (_phase is RunPhase.Inactive or RunPhase.Victory or RunPhase.Defeat or RunPhase.Abandoned)
+            return;
+
+        EnsureStageBgmStarted(game);
+        if (!_stageMusicStarted || _stageMusicRng is not { } musicRng)
+            return;
+
+        if (_stageMusic.Advance(seconds, musicRng, track => TryPlayStageTrack(game, track, "rotation"), out var rotatedTrack) &&
+            rotatedTrack is { } nextTrack)
+        {
+            game.SetStageBgmOverride(nextTrack.EventName);
+            _nextMusicRetryWallTime = 0;
+            _log($"stage bgm: rotated to {nextTrack.Title} ({nextTrack.EventName}, {nextTrack.DurationSeconds:0.0}s)");
+        }
+    }
+
+    private bool TryPlayStageTrack(IGameBridge game, StageMusicTrack track, string reason)
+    {
+        if (_wallTime + 1e-9 < _nextMusicRetryWallTime)
+            return false;
+        _nextMusicRetryWallTime = _wallTime + 1.0;
+        bool played;
+        try { played = game.PlayStageBgm(track.EventName); }
+        catch { played = false; }
+        if (played)
+            return true;
+
+        if (_failedMusicLogged.Add(track.EventName))
+            _log($"stage bgm: failed to play {track.Title} ({track.EventName}) on {reason}; keeping previous music and retrying every 1s");
+        return false;
+    }
+
     private void EnsureStageBgmStarted(IGameBridge game)
     {
         if (_stageMusicStarted || !_stageMusic.Active)
             return;
-        _stageMusicStarted = true;
         var track = _stageMusic.Current;
+        // Forgotten Sky is the quest's own native BGM, so arming the redirect override starts it on the next native post.
+        if (track.Id.Equals(StageMusicCatalog.DefaultId, StringComparison.Ordinal))
+        {
+            game.SetStageBgmOverride(track.EventName);
+            _stageMusicStarted = true;
+            _nextMusicRetryWallTime = 0;
+            _log($"stage bgm: started {track.Title} ({track.EventName}, {track.DurationSeconds:0.0}s; pool={_stageMusic.Pool.Count})");
+            return;
+        }
+        if (!TryPlayStageTrack(game, track, "start"))
+            return;
         game.SetStageBgmOverride(track.EventName);
-        if (!track.Id.Equals(StageMusicCatalog.DefaultId, StringComparison.Ordinal))
-            game.PlayStageBgm(track.EventName);
+        _stageMusicStarted = true;
+        _nextMusicRetryWallTime = 0;
         _log($"stage bgm: started {track.Title} ({track.EventName}, {track.DurationSeconds:0.0}s; pool={_stageMusic.Pool.Count})");
     }
 
-    private void LeaveScope(IGameBridge game)
+    private void LeaveScope(IGameBridge game, bool clearMusicPreview = true)
     {
         CloseNativeConflux(game);
         game.SetDifficultyModifiers(1f, 1f, 0);
         game.SetStageBgmOverride(null);
         _stageMusic.Reset();
         _stageMusicStarted = false;
+        _nextMusicRetryWallTime = 0;
+        if (clearMusicPreview && _musicPreviewingId is not null)
+        {
+            _musicPreviewingId = null;
+            var f = game.Frame;
+            if (!f.InQuest && !f.IsTraining)
+                game.RestoreTownBgm();
+        }
         if (_encounters is not null)
             Finish(game, RunPhase.Abandoned);
         if (_phase != RunPhase.Inactive)
@@ -1415,8 +1531,13 @@ internal sealed class RunDirector
         _runSyncedChests = 0;
         _runSyncedEvolutions = 0;
         _runSyncedRunes = 0;
+        _runSyncedVictory = false;
         _progression = null;
         ReleasePause(game);
+        _runHyper = false;
+        _bossCutIn = null;
+        _duration = _baseDuration;
+        _runSpec = DifficultyCatalog.Get(QuestDifficulty.Standard, _runHyper);
     }
 
     private void ReleasePause(IGameBridge game)
@@ -1442,6 +1563,7 @@ internal sealed class RunDirector
 
     private HudState Town(IGameBridge game, bool allowed, bool pickAllowed, HudCommand? command)
     {
+        bool nativeOpen = game.TryConsumeNativeMenuOpen();
         if (pickAllowed && !_difficultySelectOpen && game.TryConsumeQuestCounterPrompt())
         {
             if (_musicPreviewingId is not null)
@@ -1450,7 +1572,9 @@ internal sealed class RunDirector
                 _musicPreviewingId = null;
             }
             _metaOpen = false;
+            _metaOpenedFromNativeMenu = false;
             _profile.Refresh();
+            SyncClaimableBadge();
             if (!DifficultyCatalog.IsUnlocked(_selectedDifficulty, _profile.HighestDifficultyUnlocked, _settings.EnforceUnlocks))
                 _selectedDifficulty = QuestDifficulty.Standard;
             _difficultySelectOpen = true;
@@ -1469,6 +1593,7 @@ internal sealed class RunDirector
             if (_metaOpen && command?.Action == HudAction.CloseMeta)
                 game.PlayUiSound(SfxMenuClose);
             _metaOpen = false;
+            _metaOpenedFromNativeMenu = false;
             if (!pickAllowed)
             {
                 if (_difficultySelectOpen)
@@ -1485,7 +1610,9 @@ internal sealed class RunDirector
                 _musicPreviewingId = null;
             }
             _metaOpen = false;
+            _metaOpenedFromNativeMenu = false;
             _profile.Refresh();
+            SyncClaimableBadge();
             if (!DifficultyCatalog.IsUnlocked(_selectedDifficulty, _profile.HighestDifficultyUnlocked, _settings.EnforceUnlocks))
                 _selectedDifficulty = QuestDifficulty.Standard;
             _difficultySelectOpen = true;
@@ -1506,10 +1633,11 @@ internal sealed class RunDirector
                 else
                 {
                     _selectedDifficulty = (QuestDifficulty)choice;
+                    _selectedHyper = command.Value.Hyper;
                     _difficultySelectOpen = false;
                     _difficultyFromQuestCounter = false;
                     game.PlayUiSound(UiCue.Confirm);
-                    _log($"difficulty selected: {_selectedDifficulty}");
+                    _log($"difficulty selected: {_selectedDifficulty} hyper={_selectedHyper}");
                 }
             }
         }
@@ -1524,10 +1652,17 @@ internal sealed class RunDirector
                 game.PlayUiSound(UiCue.Cancel);
             }
         }
-        else if (command?.Action == HudAction.OpenMeta)
+        else if (nativeOpen || command?.Action == HudAction.OpenMeta)
         {
             if (!_metaOpen)
+            {
                 game.PlayUiSound(SfxLevelUp);
+                _metaOpenedFromNativeMenu = nativeOpen;
+            }
+            else if (nativeOpen)
+            {
+                _metaOpenedFromNativeMenu = true;
+            }
             _difficultySelectOpen = false;
             _difficultyFromQuestCounter = false;
             _metaOpen = true;
@@ -1539,7 +1674,9 @@ internal sealed class RunDirector
             _musicMessageKind = 0;
             _payouts.Tick(_wallTime, force: true);
             _profile.Refresh();
+            SyncClaimableBadge();
             EvaluateUnlocks(game);
+            SyncClaimableBadge();
             RefreshMetaCards();
             RefreshExchangeStock(game);
         }
@@ -1551,6 +1688,7 @@ internal sealed class RunDirector
             bool claimedNow = _settings.EnforceUnlocks && _profile.TryClaimUnlock(def.Id, out alreadyClaimed);
             if (claimedNow)
             {
+                SyncClaimableBadge();
                 _metaMessage = $"{def.Title} unlocked · {def.RewardLabel}";
                 _metaMessageKind = 1;
                 _unlockToastQueue.Enqueue((def, UnlockToastKind.Claimed));
@@ -1729,16 +1867,26 @@ internal sealed class RunDirector
                     _profile.HighestDifficultyUnlocked,
                     _profile.HighestDifficultyCleared,
                     _settings.EnforceUnlocks,
-                    _difficultyFromQuestCounter)
+                    _difficultyFromQuestCounter,
+                    _selectedHyper)
                 : null,
-            ActiveDifficulty: _phase == RunPhase.Inactive ? _selectedDifficulty : _runDifficulty);
+            ActiveDifficulty: _phase == RunPhase.Inactive ? _selectedDifficulty : _runDifficulty,
+            HyperMode: _selectedHyper,
+            MetaOpenedFromNativeMenu: _metaOpen && _metaOpenedFromNativeMenu);
     }
 
     private ExchangeCatalogItem[] EnsureExchangeCatalog(IGameBridge game) =>
         _exchangeCatalog ??= ExchangeCatalog.Load(game.GameDirectory, _log);
 
-    private ExchangeCatalogItem EnsureTransmarvelVoucher(IGameBridge game) =>
-        _voucherItem ??= ExchangeCatalog.ResolveTransmarvelVoucher(EnsureExchangeCatalog(game));
+    private ExchangeCatalogItem EnsureTransmarvelVoucher(IGameBridge game)
+    {
+        // Never trigger a synchronous 13.7 MB data.i + text.msg parse on the quest-entry frame just to read the
+        // verified Transmarvel Voucher ID (0x58fc9b99). Use the loaded Exchange catalog if already present in town.
+        _ = game;
+        if (_exchangeCatalog is not null)
+            return _voucherItem = ExchangeCatalog.ResolveTransmarvelVoucher(_exchangeCatalog);
+        return _voucherItem ??= ExchangeCatalog.ResolveTransmarvelVoucher(null);
+    }
 
     private int ReadNativeVouchers(IGameBridge game, out bool hasReal)
     {
@@ -1999,7 +2147,7 @@ internal sealed class RunDirector
                     : _sieroPosition;
                 if (game.TryProject(pos + new Vector3(0f, 1.9f, 0f), out var norm))
                 {
-                    float remFrac = Math.Clamp((_sieroExpiresTick - _activeTicks) / (float)SierokarteDurationTicks, 0f, 1f);
+                    float remFrac = Math.Clamp((_sieroExpiresTick - _activeTicks) / (float)MerchantStayTicks, 0f, 1f);
                     _markers.Add(new HudMarker(norm, MarkerKind.Sierokarte, remFrac));
                 }
             }
@@ -2010,7 +2158,7 @@ internal sealed class RunDirector
                     : _historiathPosition;
                 if (game.TryProject(pos + new Vector3(0f, 2.0f, 0f), out var norm))
                 {
-                    float remFrac = Math.Clamp((_historiathExpiresTick - _activeTicks) / (float)HistoriathDurationTicks, 0f, 1f);
+                    float remFrac = Math.Clamp((_historiathExpiresTick - _activeTicks) / (float)MerchantStayTicks, 0f, 1f);
                     _markers.Add(new HudMarker(norm, MarkerKind.Historiath, remFrac));
                 }
             }
@@ -2021,7 +2169,7 @@ internal sealed class RunDirector
                     : _rolanPosition;
                 if (game.TryProject(pos + new Vector3(0f, 2.2f, 0f), out var norm))
                 {
-                    float remFrac = Math.Clamp((_rolanExpiresTick - _activeTicks) / (float)RolanCatalog.StayDurationTicks, 0f, 1f);
+                    float remFrac = Math.Clamp((_rolanExpiresTick - _activeTicks) / (float)MerchantStayTicks, 0f, 1f);
                     _markers.Add(new HudMarker(norm, MarkerKind.Rolan, remFrac));
                 }
             }
@@ -2065,7 +2213,7 @@ internal sealed class RunDirector
         var buildStats = frame.Build.Attack > 0 || frame.PlayerAttack <= 0
             ? frame.Build
             : frame.Build with { Attack = frame.PlayerAttack };
-        int waveLevel = Encounters.MobLevel(_activeTicks);
+        int waveLevel = Encounters.MobLevel(_activeTicks * PaceFactor);
         var diagnostics = new DiagnosticsSnapshot(
             Fps: 0f,
             FrameMeanMs: 0f,
@@ -2129,13 +2277,9 @@ internal sealed class RunDirector
         }
         var voucherItem = EnsureTransmarvelVoucher(game);
         int nativeVouchers = ReadNativeVouchers(game, out bool hasNativeVouchers);
-        var runDifficulty = DifficultyCatalog.Get(_runDifficulty);
+        var runDifficulty = _runSpec;
         bool rolanPhase2 = DifficultyCatalog.IsRolanPhase2Unlocked(runDifficulty, _activeTicks, _duration);
-        double rolanPhase2Remaining = _runDifficulty == QuestDifficulty.Standard
-            ? RolanCatalog.Phase2RemainingSeconds(_activeTicks, _duration)
-            : _duration >= 1800
-                ? Math.Max(0.0, (runDifficulty.RolanPhase2UnlockElapsedSeconds * RunDirector.TicksPerSecond - _activeTicks) / (double)RunDirector.TicksPerSecond)
-                : Math.Max(0.0, (1800.0 - runDifficulty.RolanPhase2UnlockElapsedSeconds) / 1800.0 * _duration - _activeTicks / (double)RunDirector.TicksPerSecond);
+        double rolanPhase2Remaining = SecondsUntilRolanPhase2Exact(runDifficulty);
         float[] shieldFractions = _rolan.SnapshotShieldFractions(Math.Max(1, frame.PartyCount));
         return new HudState(
             Visible: true,
@@ -2242,8 +2386,29 @@ internal sealed class RunDirector
                 : null,
             UnlockToast: _activeUnlockToast,
             ActiveDifficultySelect: null,
-            ActiveDifficulty: _phase == RunPhase.Inactive ? _selectedDifficulty : _runDifficulty);
+            ActiveDifficulty: _phase == RunPhase.Inactive ? _selectedDifficulty : _runDifficulty,
+            NativeHudHidden: frame.NativeMenuOpen,
+            HyperMode: _runHyper,
+            BossIntervalSeconds: Encounters.BossIntervalSeconds / PaceFactor,
+            MerchantStaySeconds: _runSpec.MerchantStaySeconds,
+            BossCutIn: _bossCutIn);
     }
+
+    private double SecondsUntilRolanPhase2Exact(DifficultySpec spec)
+    {
+        if (spec.IsHyper)
+            return Math.Max(0.0, (DifficultyCatalog.RolanPhase2UnlockTick(spec, _duration) - _activeTicks) / (double)TicksPerSecond);
+        if (spec.Id == QuestDifficulty.Standard)
+            return RolanCatalog.Phase2RemainingSeconds(_activeTicks, _duration);
+        return _duration >= 1800
+            ? Math.Max(0.0, (spec.RolanPhase2UnlockElapsedSeconds * (long)TicksPerSecond - _activeTicks) / (double)TicksPerSecond)
+            : Math.Max(0.0, (1800.0 - spec.RolanPhase2UnlockElapsedSeconds) / 1800.0 * _duration - _activeTicks / (double)TicksPerSecond);
+    }
+
+    private static string FormatClockSeconds(int totalSeconds) => $"{totalSeconds / 60}:{totalSeconds % 60:00}";
+
+    internal static string FormatRolanPrePhase2Greeting(double secondsUntilUnlock) =>
+        $"Raise a passive at max level to EX. Substats and augments open in {FormatClockSeconds(Math.Max(1, (int)Math.Ceiling(secondsUntilUnlock)))}.";
 
     private void StepSierokarte(IGameBridge game, GameFrame frame, Progression progression, bool upgradeUiAvailable)
     {
@@ -2273,7 +2438,7 @@ internal sealed class RunDirector
                     _selectedRunePartySlot = 0;
                     _runeShopMessage = "Welcome to the Knickknack Shack! Install Runes on any party member.";
                     _runeShopMessageKind = 0;
-                    var sieroDifficulty = DifficultyCatalog.Get(_runDifficulty);
+                    var sieroDifficulty = _runSpec;
                     _runes.RollVisitShelf(_random!, Math.Max(1, frame.PartyCount),
                         sieroDifficulty.SierokarteBonusVisits, sieroDifficulty.SierokarteMaxPerItem);
                     game.PlayUiSound(SfxLevelUp);
@@ -2284,7 +2449,7 @@ internal sealed class RunDirector
         }
 
         // Every 2 minutes (1200 ticks), chance for Sierokarte to appear for 30 seconds (with 2-miss pity guarantee).
-        int sieroIntervalTicks = DifficultyCatalog.Get(_runDifficulty).SierokarteIntervalSeconds * TicksPerSecond;
+        int sieroIntervalTicks = _runSpec.SierokarteIntervalSeconds * TicksPerSecond;
         if (_activeTicks > 0 && sieroIntervalTicks > 0 && _activeTicks % sieroIntervalTicks == 0 &&
             _historiathExpiresTick <= _activeTicks &&
             _rolanExpiresTick <= _activeTicks &&
@@ -2304,10 +2469,10 @@ internal sealed class RunDirector
             _sieroMerchantId = game.HasPhysicalSierokarte ? game.SpawnSierokarte(_sieroPosition) : 0;
             if (_sieroMerchantId != 0 && game.TryGetSierokartePosition(_sieroMerchantId, out var placedPos))
                 _sieroPosition = placedPos;
-            _sieroExpiresTick = _activeTicks + SierokarteDurationTicks;
+            _sieroExpiresTick = _activeTicks + MerchantStayTicks;
             _sieroCutInId++;
             PlayEventCue(game);
-            SetBanner("SIEROKARTE APPEARED  ·  Approach her within 30s for Runes!", kind: 3);
+            SetBanner($"SIEROKARTE APPEARED  ·  Approach her within {_runSpec.MerchantStaySeconds}s for Runes!", kind: 3);
             _log($"sierokarte spawned active={_activeTicks / TicksPerSecond}s physical={_sieroMerchantId != 0}");
         }
     }
@@ -2361,7 +2526,7 @@ internal sealed class RunDirector
                     _masteryShopMessage = "Seek the Conflux's truth. Awaken hero Skill Masteries with MSP.";
                     _masteryShopMessageKind = 0;
                     _masteries.BeginVisit(Math.Max(1, frame.PartyCount),
-                        DifficultyCatalog.Get(_runDifficulty).HistoriathBonusVisits);
+                        _runSpec.HistoriathBonusVisits);
                     game.PlayUiSound(SfxLevelUp);
                     _log($"historiath shop opened active={_activeTicks / TicksPerSecond}s msp={frame.NativeMsp}");
                 }
@@ -2369,10 +2534,10 @@ internal sealed class RunDirector
             return;
         }
 
-        var histDifficulty = DifficultyCatalog.Get(_runDifficulty);
+        var histDifficulty = _runSpec;
         // Historiath yields her single anchor slot once to Rolan's guaranteed anchor.
         int histAnchorTick = histDifficulty.RolanAnchorElapsedSeconds * TicksPerSecond;
-        if (_activeTicks == histAnchorTick && _duration >= histDifficulty.RolanAnchorElapsedSeconds + 60)
+        if (!_runHyper && _activeTicks == histAnchorTick && _duration >= histDifficulty.RolanAnchorElapsedSeconds + 60)
             return;
 
         // Appears on a staggered cadence starting at the configured first visit so she never collides with Sierokarte.
@@ -2398,10 +2563,10 @@ internal sealed class RunDirector
             _historiathMerchantId = game.HasPhysicalHistoriath ? game.SpawnHistoriath(_historiathPosition) : 0;
             if (_historiathMerchantId != 0 && game.TryGetHistoriathPosition(_historiathMerchantId, out var placedPos))
                 _historiathPosition = placedPos;
-            _historiathExpiresTick = _activeTicks + HistoriathDurationTicks;
+            _historiathExpiresTick = _activeTicks + MerchantStayTicks;
             _historiathCutInId++;
             PlayEventCue(game);
-            SetBanner("HISTORIATH APPEARED  ·  Approach her within 30s for Skill Masteries!", kind: 3);
+            SetBanner($"HISTORIATH APPEARED  ·  Approach her within {_runSpec.MerchantStaySeconds}s for Skill Masteries!", kind: 3);
             _log($"historiath spawned active={_activeTicks / TicksPerSecond}s physical={_historiathMerchantId != 0}");
         }
     }
@@ -2451,7 +2616,7 @@ internal sealed class RunDirector
                     _rolanShopOpen = true;
                     _shopSession.Open(NpcShop.Rolan, _rolan.FreeSandboxShop);
                     _rolanShopId++;
-                    var rolanDifficulty = DifficultyCatalog.Get(_runDifficulty);
+                    var rolanDifficulty = _runSpec;
                     _rolan.BeginVisit(progression, _rolanIsAnchorVisit,
                         rolanDifficulty.RolanMaxExPerVisit, rolanDifficulty.RolanMaxRollsPerVisit);
                     bool phase2 = DifficultyCatalog.IsRolanPhase2Unlocked(rolanDifficulty, _activeTicks, _duration);
@@ -2459,7 +2624,7 @@ internal sealed class RunDirector
                         ? "No maxed passives yet — claim Rolan's free +1 passive rank blessing!"
                         : phase2
                             ? "Raise passives to EX, roll substats, and roll augments for evolved spells."
-                            : "Raise a passive at max level to EX. Substats and augments open when 10:00 remains.";
+                            : FormatRolanPrePhase2Greeting(SecondsUntilRolanPhase2Exact(rolanDifficulty));
                     _rolanShopMessageKind = 0;
                     game.PlayUiSound(SfxLevelUp);
                     _log($"rolan shop opened active={_activeTicks / TicksPerSecond}s phase2={phase2} anchor={_rolanIsAnchorVisit}");
@@ -2470,7 +2635,7 @@ internal sealed class RunDirector
 
         // Guaranteed anchor (900s elapsed = 15:00 remaining on Standard; Historiath yields that slot once),
         // followed by cadence slots with zero NPC overlap.
-        var rolanSchedule = DifficultyCatalog.Get(_runDifficulty);
+        var rolanSchedule = _runSpec;
         int rolanAnchorTick = rolanSchedule.RolanAnchorElapsedSeconds * TicksPerSecond;
         bool isAnchorSlot = _activeTicks == rolanAnchorTick;
         int cadenceStartTick = rolanSchedule.RolanCadenceStartElapsedSeconds * TicksPerSecond;
@@ -2505,13 +2670,13 @@ internal sealed class RunDirector
             _rolanBeaconId = game.HasPhysicalRolan ? game.SpawnRolan(_rolanPosition) : 0;
             if (_rolanBeaconId != 0 && game.TryGetRolanPosition(_rolanBeaconId, out var placedPos))
                 _rolanPosition = placedPos;
-            _rolanExpiresTick = _activeTicks + RolanCatalog.StayDurationTicks;
+            _rolanExpiresTick = _activeTicks + MerchantStayTicks;
             _rolanCutInId++;
             PlayEventCue(game);
             bool phase2 = DifficultyCatalog.IsRolanPhase2Unlocked(rolanSchedule, _activeTicks, _duration);
             SetBanner(phase2
-                ? "ROLAN APPEARED (PHASE 2)  ·  Approach his beacon within 30s for EX, Substats & Augments!"
-                : "ROLAN APPEARED  ·  Approach his beacon within 30s for Passive EX Ascension!", kind: 3);
+                ? $"ROLAN APPEARED (PHASE 2)  ·  Approach his beacon within {_runSpec.MerchantStaySeconds}s for EX, Substats & Augments!"
+                : $"ROLAN APPEARED  ·  Approach his beacon within {_runSpec.MerchantStaySeconds}s for Passive EX Ascension!", kind: 3);
             _log($"rolan spawned active={_activeTicks / TicksPerSecond}s anchor={isAnchorSlot} phase2={phase2} beacon={_rolanBeaconId != 0}");
         }
     }
@@ -2553,12 +2718,7 @@ internal sealed class RunDirector
             return saved;
         int curKills = _encounters?.Defeated ?? _previousDefeated;
         int curChests = _progression?.ChestsOpened ?? 0;
-        int curEvos = 0;
-        if (_progression is not null)
-        {
-            for (int i = 0; i < Progression.SpellCount; i++)
-                if (_progression.Evolved((UpgradeId)i)) curEvos++;
-        }
+        int curEvos = _progression?.RunEvolutionCount ?? 0;
         int curLevel = _progression?.Level ?? 0;
         int curSurvival = (int)(_activeTicks * TickSeconds);
         int killsDelta = Math.Max(0, curKills - _runSyncedKills);
@@ -2579,6 +2739,7 @@ internal sealed class RunDirector
             CurrentRunEvolutions = curEvos,
             CurrentRunGold = _gold,
             CurrentRunVictory = isVictory,
+            TotalVictories = saved.TotalVictories + (isVictory && !_runSyncedVictory ? 1 : 0),
         };
     }
 
@@ -2598,6 +2759,7 @@ internal sealed class RunDirector
         int chestsDelta = inRun ? Math.Max(0, curChests - _runSyncedChests) : 0;
         int evosDelta = inRun ? Math.Max(0, curEvos - _runSyncedEvolutions) : 0;
         int runesDelta = inRun ? Math.Max(0, _runRunesPurchased - _runSyncedRunes) : 0;
+        int victoriesDelta = inRun && isVictory && !_runSyncedVictory ? 1 : 0;
         bool stagedUnlocks = _settings.EnforceUnlocks;
 
         bool saved = _profile.TrySaveUnlockProgress(
@@ -2608,10 +2770,12 @@ internal sealed class RunDirector
             inRun ? live.CurrentRunGold : 0,
             stagedUnlocks ? null : newly.Select(u => u.Id),
             bossesAdded: bossesDelta,
-            newClaimableIds: stagedUnlocks ? newly.Select(u => u.Id) : null);
+            newClaimableIds: stagedUnlocks ? newly.Select(u => u.Id) : null,
+            victoriesAdded: victoriesDelta);
 
         if (!saved)
             return;
+        SyncClaimableBadge();
 
         if (inRun)
         {
@@ -2620,6 +2784,7 @@ internal sealed class RunDirector
             _runSyncedChests = curChests;
             _runSyncedEvolutions = curEvos;
             _runSyncedRunes = _runRunesPurchased;
+            if (victoriesDelta > 0) _runSyncedVictory = true;
         }
 
         if (newly.Count > 0)

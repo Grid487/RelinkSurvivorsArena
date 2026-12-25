@@ -1459,9 +1459,9 @@ internal sealed partial class SurvivorOverlay
             "Fortune" => $"+{rank * 15 + (ex ? 20 : 0)}% luck",
             "Aegis Plate" => $"+{effective * 5}% DEF  /  +{effective * 12}% HP",
             "Vitality" => $"+{effective * 6}% HP  /  +{effective * 8}% crit",
-            "Skybound Surge" => $"+{effective * 150}% SBA damage",
-            "Arcane Arts" => $"+{effective * 25}% Skill DMG  /  +{effective * 20}% Cap",
-            "Primal Resonance" => $"+{effective * 180}% Summon DMG",
+            "Skybound Surge" => $"+{effective * Progression.SbaDamageBonusPerRank:0.#}% SBA damage",
+            "Arcane Arts" => $"+{effective * Progression.SkillDamageBonusPerRank:0.#}% Skill DMG  /  +{effective * Progression.SkillCapBonusPerRank:0.#}% Cap",
+            "Primal Resonance" => $"+{effective * Progression.SummonDamageBonusPerRank:0.#}% Summon DMG",
             "Spell Echo" => $"+{effective * 10}% multicast",
             "Martial Force" => $"+{effective * Progression.NormalAttackBonusPerRank:0.#}% Normal ATK DMG",
             _ => ""

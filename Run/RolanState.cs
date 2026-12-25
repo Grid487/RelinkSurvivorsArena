@@ -391,11 +391,12 @@ internal sealed class RolanState
         uint voucherItemId,
         RunRandom rng,
         out string message,
-        out int messageKind)
+        out int messageKind,
+        double phase2SecondsUntilUnlock = 1200.0)
     {
         if (!phase2Unlocked)
         {
-            message = "Passive Substats open at 10:00 remaining.";
+            message = $"Passive Substats open in {FormatUnlockCountdown(phase2SecondsUntilUnlock)}.";
             messageKind = 2;
             return false;
         }
@@ -484,11 +485,12 @@ internal sealed class RolanState
         uint voucherItemId,
         RunRandom rng,
         out string message,
-        out int messageKind)
+        out int messageKind,
+        double phase2SecondsUntilUnlock = 1200.0)
     {
         if (!phase2Unlocked)
         {
-            message = "Spell Augments open at 10:00 remaining.";
+            message = $"Spell Augments open in {FormatUnlockCountdown(phase2SecondsUntilUnlock)}.";
             messageKind = 2;
             return false;
         }
@@ -1264,6 +1266,12 @@ internal sealed class RolanState
         }
     }
 
+    private static string FormatUnlockCountdown(double seconds)
+    {
+        int total = Math.Max(1, (int)Math.Ceiling(seconds));
+        return $"{total / 60}:{total % 60:00}";
+    }
+
     // ---- HUD Snapshot Builder ----
 
     public RolanShopState BuildShopState(
@@ -1308,7 +1316,7 @@ internal sealed class RolanState
             int locked = GetLockedCount(i);
             int subCost = FreeSandboxShop ? 0 : RolanCatalog.SubstatRollCost(locked);
             string? subBlock = null;
-            if (!phase2Unlocked) subBlock = "Opens at 10:00 remaining";
+            if (!phase2Unlocked) subBlock = $"Opens in {FormatUnlockCountdown(phase2RemainingSeconds)}";
             else if (HasPendingRoll) subBlock = "Decide on your roll first";
             else if (!owned) subBlock = "You do not own this passive";
             else if (!rollBudgetLeft) subBlock = "Limit reached for this visit";
@@ -1347,7 +1355,7 @@ internal sealed class RolanState
                 : "None";
             string curSummary = RolanCatalog.FormatSpellModSummary(curMod, coeff);
             string? block = null;
-            if (!phase2Unlocked) block = "Opens at 10:00 remaining";
+            if (!phase2Unlocked) block = $"Opens in {FormatUnlockCountdown(phase2RemainingSeconds)}";
             else if (HasPendingRoll) block = "Decide on your roll first";
             else if (!rollBudgetLeft) block = "Limit reached for this visit";
             else if (!FreeSandboxShop && vouchersOwned < spellCost) block = $"Needs {spellCost} Vouchers";

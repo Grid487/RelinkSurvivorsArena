@@ -1,6 +1,6 @@
 # Chaos++ Survivors (`Relink Survivors Arena`)
 
-A 30-minute offline horde survival quest (`40a332`) on The Forgotten Sky (`p701`) for **Granblue Fantasy: Relink 2.1.1** (PC), packaged as a Reloaded-II mod. Supports 1–4 party members (solo or with AI companions). The Nexus Mods release is titled **Relink Survivors Arena**; the player guide shipped inside the mod archive is [docs/README_RELEASE.txt](docs/README_RELEASE.txt).
+A 30-minute offline horde survival quest (`40a332`) — or 15 minutes in Hyper mode — on The Forgotten Sky (`p701`) for **Granblue Fantasy: Relink 2.1.1** (PC), packaged as a Reloaded-II mod. Supports 1–4 party members (solo or with AI companions). The Nexus Mods release is titled **Relink Survivors Arena**; the player guide shipped inside the mod archive is [docs/README_RELEASE.txt](docs/README_RELEASE.txt).
 
 ## Prerequisites
 
@@ -71,11 +71,11 @@ With Granblue Fantasy: Relink closed:
 Located beside the installed DLL:
 
 - `ConfigVersion`: `3` (config schema version used for automatic defaults migration).
-- `DurationSeconds`: `1800` (run length in seconds; `60`–`1800`).
+- `DurationSeconds`: `1800` (run length in seconds; `60`–`1800`; Hyper mode halves this to 15 minutes).
 - `EnemyLimit`: `300` (enemies at once, including loading ones; `4`–`300`).
 - `BossLimit`: `12` (bosses alive at once; `1`–`12`).
 - `Seed`: `null` (a fixed whole number repeats the same run).
-- `BlockGameInputInMenus`: `true` (blocks game input while a Survivors menu is open).
+- `BlockGameInputInMenus`: `true` (blocks game input while a Survivors menu is open; also required for the ESC Main Menu row).
 - `EnableProgressionUnlocks`: `true` (`false` opens every unlock and difficulty from the start).
 - `DeveloperTools`: `false` (`true` adds F6 effect browser, F7 Animation Studio, and Max Progress on F5's Save tab).
 - `CheckForUpdates`: `true` (`false` disables the startup update notice check).

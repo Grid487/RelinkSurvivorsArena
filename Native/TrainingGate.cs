@@ -25,6 +25,17 @@ internal static class TrainingGate
     internal static string TownNameForPhase(uint phase) =>
         IsSeedhollowPhase(phase) ? "Seedhollow" : IsFolcaPhase(phase) ? "Folca" : string.Empty;
 
+    internal static string? SelectTownBgmRestore(uint phase, uint capturedPhase, string? capturedEvent)
+    {
+        if (!IsTownPhase(phase))
+            return null;
+        bool sameTown = capturedPhase == phase ||
+                        (IsSeedhollowPhase(phase) && IsSeedhollowPhase(capturedPhase));
+        if (sameTown && !string.IsNullOrWhiteSpace(capturedEvent))
+            return capturedEvent;
+        return IsSeedhollowPhase(phase) ? "BGM_St_YellowTown1" : "BGM_St_RedTown1";
+    }
+
     /// <summary>Only the practice stage, or an unknown stage with no active quest, can host the training dummy.</summary>
     internal static bool IsCandidate(bool isTarget, bool offline, bool faulted, bool unsupported,
         uint phase, bool hasQuestContext, int questId) =>

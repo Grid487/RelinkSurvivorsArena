@@ -178,6 +178,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     private readonly Action<IGameBridge, double> _onFrame;
     private readonly Action<string> _log;
     private readonly NativeConfluxUi _conflux;
+    private readonly NativeMainMenu _mainMenu;
     private readonly Dictionary<ActorKey, PartyBaseline> _partyBaselines = [];
     private readonly HashSet<NativePlayerStatusKind>[] _appliedMasteryStatuses = [[], [], [], []];
     private readonly Dictionary<int, int>[] _appliedUniqueStatusStacks = [new(), new(), new(), new()];
@@ -209,6 +210,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     private IHook<ExEmCoolTimeUpdateFn>? _emCoolTimeUpdateHook;
     private int _questCounterPromptPending;
     private volatile bool _questCounterOrdered; // from the order until the player leaves town
+    private volatile bool _inTownForMenu;
     private volatile float _enemyDamageMultiplier = 1f;
     private volatile float _enemyCoolTimeRate = 1f;
     private volatile int _extraMobAttackTokens;
@@ -216,9 +218,13 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     private volatile bool _em7600Present;
     private bool _em7600BgmSuppressedLogged;
     private uint _lastLoggedTownPhase;
+    private sealed record TownBgmCapture(uint Phase, string EventName);
     private nint _stageBgmOverrideAnsi;
+    private string? _stageBgmOverrideName;
     private readonly Dictionary<string, nint> _bgmAnsiCache = new(StringComparer.Ordinal);
-    private string? _lastTownBgmEvent;
+    private TownBgmCapture? _lastTownBgm;
+    private long _nextBgmRedirectLogMs;
+    private bool _disposed;
     [ThreadStatic] private static bool t_invokingStageBgm;
     private bool _questStartTelopPlayed, _questStartTelopDeferred, _invokingQuestStartTelop;
     private long _questReadyAt;
@@ -245,6 +251,9 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     private volatile float _normalAttackDamageBonusPercent;
     private bool _reportedParty, _reportedStage, _playerEstablished;
     private bool _trainingAvailable, _trainingActive, _trainingCameraZoom, _trainingCleanupPending;
+    // Objects a faulted session left behind. The bridge is off, but its horde must not outlive the restored party stats.
+    private nint _faultCleanupContext;
+    private uint _faultCleanupPhase;
     private EntityHandle _trainingDummyHandle;
     private nint _trainingDummyBeh, _trainingDummyHpVt, _trainingDummyDamageFn;
     private Vector3 _trainingDummyPos;
@@ -268,6 +277,14 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     public bool CanUseNativeConfluxUi => _conflux.IsAvailable;
     public bool HasPhysicalTreasureChests => _symbols.TreasureChestVerified;
     public bool SupportsNativePlayerStatuses => _symbols.PlayerStatusVerified;
+    public bool CanInsertMainMenu => _inTownForMenu && !_faulted && !_unsupported;
+
+    public void InstallMainMenuHooks(
+        IReloadedHooks hooks,
+        Func<bool> canInsert,
+        Func<bool> shouldShowBadge,
+        Func<string>? describeIneligible = null) =>
+        _mainMenu.InstallHooks(hooks, canInsert, shouldShowBadge, describeIneligible);
     private bool OnGameThread => Volatile.Read(ref _stageThread) == GetCurrentThreadId();
     private bool OnStageThread => _updatingStage && OnGameThread;
 
@@ -279,6 +296,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         _pendingEffects = new EffectPlacement(LoadCombatAnchor, IsAssetReady, WaitingForSpellBank,
             TryCreateSpellEffect, ReleaseAssetHandle, log);
         _conflux = new NativeConfluxUi(symbols, log);
+        _mainMenu = NativeMainMenu.CreateForCurrentProcess(log);
         BindRoster();
     }
 
@@ -294,77 +312,78 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                 log("no supported enemy class bindings were found");
                 return null;
             }
-            bridge._treeHook = hooks.CreateHook<Update>(bridge.OnTreeUpdate, (long)symbols.TreeUpdate).Activate();
-            bridge._placementHook = hooks.CreateHook<PlacementUpdate>(bridge.OnPlacementUpdate, (long)symbols.PlacementUpdate).Activate();
-            bridge._pairHook = hooks.CreateHook<PlacementUpdate>(bridge.OnHitPair, (long)symbols.HitPairTest).Activate();
+            // Assign first, activate second: the game may call a detour from another thread the moment it is live.
+            (bridge._treeHook = hooks.CreateHook<Update>(bridge.OnTreeUpdate, (long)symbols.TreeUpdate)).Activate();
+            (bridge._placementHook = hooks.CreateHook<PlacementUpdate>(bridge.OnPlacementUpdate, (long)symbols.PlacementUpdate)).Activate();
+            (bridge._pairHook = hooks.CreateHook<PlacementUpdate>(bridge.OnHitPair, (long)symbols.HitPairTest)).Activate();
             if (symbols.CameraAppUpdate != 0 && symbols.CommitViewProj != 0)
             {
-                bridge._camAppHook = hooks.CreateHook<Update>(bridge.OnCameraAppUpdate, (long)symbols.CameraAppUpdate).Activate();
-                bridge._commitViewProjHook = hooks.CreateHook<CommitViewProjFn>(bridge.OnCommitViewProj, (long)symbols.CommitViewProj).Activate();
+                (bridge._camAppHook = hooks.CreateHook<Update>(bridge.OnCameraAppUpdate, (long)symbols.CameraAppUpdate)).Activate();
+                (bridge._commitViewProjHook = hooks.CreateHook<CommitViewProjFn>(bridge.OnCommitViewProj, (long)symbols.CommitViewProj)).Activate();
             }
             if (symbols.ExPlayerInholeAdd != 0)
-                bridge._inholeAddHook = hooks.CreateHook<InholeAddFn>(bridge.OnExPlayerInholeAdd, (long)symbols.ExPlayerInholeAdd).Activate();
+                (bridge._inholeAddHook = hooks.CreateHook<InholeAddFn>(bridge.OnExPlayerInholeAdd, (long)symbols.ExPlayerInholeAdd)).Activate();
             if (symbols.ReceptionQuestResultEnter != 0)
-                bridge._resultEnterHook = hooks.CreateHook<FlowStateFn>(bridge.OnReceptionQuestResultEnter, (long)symbols.ReceptionQuestResultEnter).Activate();
+                (bridge._resultEnterHook = hooks.CreateHook<FlowStateFn>(bridge.OnReceptionQuestResultEnter, (long)symbols.ReceptionQuestResultEnter)).Activate();
             bridge._gatekeeperHookFactory = hooks;
             if (symbols.ExPlAttackPostCapMult != 0)
-                bridge._postCapDamageMultHook = hooks.CreateHook<PostCapDamageMultFn>(bridge.OnPostCapDamageMult, (long)symbols.ExPlAttackPostCapMult).Activate();
+                (bridge._postCapDamageMultHook = hooks.CreateHook<PostCapDamageMultFn>(bridge.OnPostCapDamageMult, (long)symbols.ExPlAttackPostCapMult)).Activate();
             if (symbols.GetCritDamageMult != 0 && bridge._postCapDamageMultHook is not null)
-                bridge._getCritDamageMultHook = hooks.CreateHook<PostCapDamageMultFn>(bridge.OnGetCritDamageMult, (long)symbols.GetCritDamageMult).Activate();
+                (bridge._getCritDamageMultHook = hooks.CreateHook<PostCapDamageMultFn>(bridge.OnGetCritDamageMult, (long)symbols.GetCritDamageMult)).Activate();
             if (symbols.SummonExAttackPostCapMult != 0)
-                bridge._summonPostCapMultHook = hooks.CreateHook<PostCapDamageMultFn>(bridge.OnSummonPostCapDamageMult, (long)symbols.SummonExAttackPostCapMult).Activate();
+                (bridge._summonPostCapMultHook = hooks.CreateHook<PostCapDamageMultFn>(bridge.OnSummonPostCapDamageMult, (long)symbols.SummonExAttackPostCapMult)).Activate();
             if (symbols.ExPlDamageApply != 0)
-                bridge._exPlDamageApplyHook = hooks.CreateHook<ExPlDamageApplyFn>(bridge.OnExPlDamageApply, (long)symbols.ExPlDamageApply).Activate();
+                (bridge._exPlDamageApplyHook = hooks.CreateHook<ExPlDamageApplyFn>(bridge.OnExPlDamageApply, (long)symbols.ExPlDamageApply)).Activate();
             if (symbols.ExPlDamageModify != 0)
-                bridge._exPlDamageModifyHook = hooks.CreateHook<ExPlDamageModifyFn>(bridge.OnExPlDamageModify, (long)symbols.ExPlDamageModify).Activate();
+                (bridge._exPlDamageModifyHook = hooks.CreateHook<ExPlDamageModifyFn>(bridge.OnExPlDamageModify, (long)symbols.ExPlDamageModify)).Activate();
             if (symbols.DamageApply != 0)
-                bridge._damageApplyHook = hooks.CreateHook<DamageApplyFn>(bridge.OnDamageApply, (long)symbols.DamageApply).Activate();
+                (bridge._damageApplyHook = hooks.CreateHook<DamageApplyFn>(bridge.OnDamageApply, (long)symbols.DamageApply)).Activate();
             if (symbols.RequestAction != 0)
-                bridge._requestActionHook = hooks.CreateHook<RequestActionFn>(bridge.OnRequestAction, (long)symbols.RequestAction).Activate();
+                (bridge._requestActionHook = hooks.CreateHook<RequestActionFn>(bridge.OnRequestAction, (long)symbols.RequestAction)).Activate();
             if (symbols.Pl1100SelectComboAction != 0)
-                bridge._pl1100SelectComboHook = hooks.CreateHook<Pl1100SelectComboFn>(bridge.OnPl1100SelectComboAction, (long)symbols.Pl1100SelectComboAction).Activate();
+                (bridge._pl1100SelectComboHook = hooks.CreateHook<Pl1100SelectComboFn>(bridge.OnPl1100SelectComboAction, (long)symbols.Pl1100SelectComboAction)).Activate();
             if (symbols.IoScaleCastTime != 0)
-                bridge._ioScaleCastTimeHook = hooks.CreateHook<IoScaleCastTimeFn>(bridge.OnIoScaleCastTime, (long)symbols.IoScaleCastTime).Activate();
+                (bridge._ioScaleCastTimeHook = hooks.CreateHook<IoScaleCastTimeFn>(bridge.OnIoScaleCastTime, (long)symbols.IoScaleCastTime)).Activate();
             if (symbols.Em7600HpClampFixVerified && symbols.Em7600GetMinHp != 0)
-                bridge._em7600GetMinHpHook = hooks.CreateHook<GetMinHpFn>(bridge.OnEm7600GetMinHp, (long)symbols.Em7600GetMinHp).Activate();
+                (bridge._em7600GetMinHpHook = hooks.CreateHook<GetMinHpFn>(bridge.OnEm7600GetMinHp, (long)symbols.Em7600GetMinHp)).Activate();
             if (symbols.PlayerMaxHpFormula != 0)
-                bridge._playerMaxHpHook = hooks.CreateHook<GetPlayerMaxHpFn>(bridge.OnGetPlayerMaxHp, (long)symbols.PlayerMaxHpFormula).Activate();
+                (bridge._playerMaxHpHook = hooks.CreateHook<GetPlayerMaxHpFn>(bridge.OnGetPlayerMaxHp, (long)symbols.PlayerMaxHpFormula)).Activate();
             if (symbols.HpBarUpdateHeal != 0)
-                bridge._hpBarHealHook = hooks.CreateHook<HpBarUpdateFn>(bridge.OnHpBarUpdateHeal, (long)symbols.HpBarUpdateHeal).Activate();
+                (bridge._hpBarHealHook = hooks.CreateHook<HpBarUpdateFn>(bridge.OnHpBarUpdateHeal, (long)symbols.HpBarUpdateHeal)).Activate();
             if (symbols.HpBarUpdateDamage != 0)
-                bridge._hpBarDamageHook = hooks.CreateHook<HpBarUpdateFn>(bridge.OnHpBarUpdateDamage, (long)symbols.HpBarUpdateDamage).Activate();
+                (bridge._hpBarDamageHook = hooks.CreateHook<HpBarUpdateFn>(bridge.OnHpBarUpdateDamage, (long)symbols.HpBarUpdateDamage)).Activate();
             if (symbols.SummonSystemVerified && symbols.SummonGaugeAddPoint != 0)
-                bridge._summonGaugeAddHook = hooks.CreateHook<SummonGaugeAddPointFn>(bridge.OnSummonGaugeAddPoint, (long)symbols.SummonGaugeAddPoint).Activate();
+                (bridge._summonGaugeAddHook = hooks.CreateHook<SummonGaugeAddPointFn>(bridge.OnSummonGaugeAddPoint, (long)symbols.SummonGaugeAddPoint)).Activate();
             if (symbols.BehaviorPlayerCreateShot != 0)
-                bridge._createShotHook = hooks.CreateHook<BehaviorPlayerCreateShotFn>(bridge.OnBehaviorPlayerCreateShot, (long)symbols.BehaviorPlayerCreateShot).Activate();
+                (bridge._createShotHook = hooks.CreateHook<BehaviorPlayerCreateShotFn>(bridge.OnBehaviorPlayerCreateShot, (long)symbols.BehaviorPlayerCreateShot)).Activate();
             if (symbols.DamagePopupScaleVerified && symbols.DamagePopup != 0)
-                bridge._damagePopupHook = hooks.CreateHook<DamagePopupFn>(bridge.OnDamagePopup, (long)symbols.DamagePopup).Activate();
+                (bridge._damagePopupHook = hooks.CreateHook<DamagePopupFn>(bridge.OnDamagePopup, (long)symbols.DamagePopup)).Activate();
             if (symbols.BgmPostEvent != 0)
-                bridge._bgmPostEventHook = hooks.CreateHook<BgmPostEventFn>(bridge.OnBgmPostEvent, (long)symbols.BgmPostEvent).Activate();
+                (bridge._bgmPostEventHook = hooks.CreateHook<BgmPostEventFn>(bridge.OnBgmPostEvent, (long)symbols.BgmPostEvent)).Activate();
             if (symbols.WwisePostEventByName != 0)
-                bridge._wwisePostEventHook = hooks.CreateHook<WwisePostEventByNameFn>(bridge.OnWwisePostEventByName, (long)symbols.WwisePostEventByName).Activate();
+                (bridge._wwisePostEventHook = hooks.CreateHook<WwisePostEventByNameFn>(bridge.OnWwisePostEventByName, (long)symbols.WwisePostEventByName)).Activate();
             if (symbols.PlaySeByName != 0)
-                bridge._playSeByNameHook = hooks.CreateHook<PlaySeByNameFn>(bridge.OnPlaySeByName, (long)symbols.PlaySeByName).Activate();
+                (bridge._playSeByNameHook = hooks.CreateHook<PlaySeByNameFn>(bridge.OnPlaySeByName, (long)symbols.PlaySeByName)).Activate();
             if (symbols.PlayQuestStartTelop != 0)
-                bridge._playQuestStartTelopHook = hooks.CreateHook<PlayQuestStartTelopFn>(bridge.OnPlayQuestStartTelop, (long)symbols.PlayQuestStartTelop).Activate();
+                (bridge._playQuestStartTelopHook = hooks.CreateHook<PlayQuestStartTelopFn>(bridge.OnPlayQuestStartTelop, (long)symbols.PlayQuestStartTelop)).Activate();
             if (symbols.QuestCounterVerified && symbols.OrderQuest != 0)
-                bridge._orderQuestHook = hooks.CreateHook<OrderQuestFn>(bridge.OnOrderQuest, (long)symbols.OrderQuest).Activate();
+                (bridge._orderQuestHook = hooks.CreateHook<OrderQuestFn>(bridge.OnOrderQuest, (long)symbols.OrderQuest)).Activate();
             if (symbols.EmCoolTimeVerified && symbols.ExEmCoolTimeUpdate != 0)
-                bridge._emCoolTimeUpdateHook = hooks.CreateHook<ExEmCoolTimeUpdateFn>(bridge.OnExEmCoolTimeUpdate, (long)symbols.ExEmCoolTimeUpdate).Activate();
+                (bridge._emCoolTimeUpdateHook = hooks.CreateHook<ExEmCoolTimeUpdateFn>(bridge.OnExEmCoolTimeUpdate, (long)symbols.ExEmCoolTimeUpdate)).Activate();
             if (symbols.NetSyncSendHp != 0)
-                bridge._netSyncSendHpHook = hooks.CreateHook<Update>(bridge.OnNetSyncSendHp, (long)symbols.NetSyncSendHp).Activate();
+                (bridge._netSyncSendHpHook = hooks.CreateHook<Update>(bridge.OnNetSyncSendHp, (long)symbols.NetSyncSendHp)).Activate();
             if (symbols.NetSyncSlot20 != 0)
-                bridge._netSyncSlot20Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot20, (long)symbols.NetSyncSlot20).Activate();
+                (bridge._netSyncSlot20Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot20, (long)symbols.NetSyncSlot20)).Activate();
             if (symbols.NetSyncSlot16 != 0)
-                bridge._netSyncSlot16Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot16, (long)symbols.NetSyncSlot16).Activate();
+                (bridge._netSyncSlot16Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot16, (long)symbols.NetSyncSlot16)).Activate();
             if (symbols.NetSyncSlot18 != 0)
-                bridge._netSyncSlot18Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot18, (long)symbols.NetSyncSlot18).Activate();
+                (bridge._netSyncSlot18Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot18, (long)symbols.NetSyncSlot18)).Activate();
             if (symbols.NetSyncSlot23 != 0)
-                bridge._netSyncSlot23Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot23, (long)symbols.NetSyncSlot23).Activate();
+                (bridge._netSyncSlot23Hook = hooks.CreateHook<InholeAddFn>(bridge.OnNetSyncSlot23, (long)symbols.NetSyncSlot23)).Activate();
             if (symbols.NetSyncEmInit != 0)
-                bridge._netSyncEmInitHook = hooks.CreateHook<NetSyncInitFn>(bridge.OnNetSyncEmInit, (long)symbols.NetSyncEmInit).Activate();
+                (bridge._netSyncEmInitHook = hooks.CreateHook<NetSyncInitFn>(bridge.OnNetSyncEmInit, (long)symbols.NetSyncEmInit)).Activate();
             if (symbols.NetSyncPlInit != 0)
-                bridge._netSyncPlInitHook = hooks.CreateHook<NetSyncInitFn>(bridge.OnNetSyncPlInit, (long)symbols.NetSyncPlInit).Activate();
+                (bridge._netSyncPlInitHook = hooks.CreateHook<NetSyncInitFn>(bridge.OnNetSyncPlInit, (long)symbols.NetSyncPlInit)).Activate();
             bridge._stageHook = hooks.CreateHook<Update>(bridge.OnStageUpdate, (long)symbols.StageUpdate);
             if (enableNativeConfluxUi) bridge._conflux.Install(hooks);
             bridge._stageHook.Activate();
@@ -401,6 +420,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         }
         _updatingStage = true;
         var freeze = false;
+        long stageStart = (_context != 0 || _trainingActive) ? Stopwatch.GetTimestamp() : 0;
         try
         {
             PumpStage();
@@ -410,6 +430,15 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                     ((delegate* unmanaged<void>)_symbols.CameraUpdate)();
                 freeze = true;
             }
+            if (stageStart != 0 && _slowStageLogs < 5)
+            {
+                double stageMs = Stopwatch.GetElapsedTime(stageStart, Stopwatch.GetTimestamp()).TotalMilliseconds;
+                if (stageMs >= 40.0)
+                {
+                    _slowStageLogs++;
+                    _log($"hitch diagnostic (OnStageUpdate #{_slowStageLogs}): {stageMs:F1}ms (actors={_actors.Count}, created={_contextEnemiesCreated}, paused={_paused})");
+                }
+            }
         }
         catch (Exception e)
         {
@@ -417,6 +446,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         }
         finally
         {
+            InputBlock.NoteStage(freeze);
             try { if (!freeze) _stageHook!.OriginalFunction(stage); }
             finally { _updatingStage = false; }
         }
@@ -426,7 +456,8 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     {
         // Sibling of StageUpdate in the main frame; its native caller owns spawn-safe TLS.
         bool needVfx = HasVfxDebugWork;
-        if ((!_placementActive && !needVfx) || !OnGameThread || _pumpingPlacement)
+        bool needDeferredReleases = _deferredAssetReleaser.PendingCount > 0;
+        if ((!_placementActive && !needVfx && !needDeferredReleases && _faultCleanupContext == 0) || !OnGameThread || _pumpingPlacement)
             return _placementHook!.OriginalFunction(self, argument, r8, r9);
         _pumpingPlacement = true;
         try
@@ -440,48 +471,81 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                 ShiftFrozenTimers(ownerCtx, frozen);
                 if (!blocked)
                 {
+                    long t0 = Stopwatch.GetTimestamp();
+                    double reqMs = 0, fxMs = 0, earlyMs = 0, vfxQMs = 0, propsMs = 0, defRelMs = 0;
+                    bool canCreate = CanCreateObject();
+                    if (canCreate)
+                    {
+                        if (inQuest && !_ending)
+                        {
+                            long tEarly = Stopwatch.GetTimestamp();
+                            PumpEarlyMobPreload();
+                            earlyMs = Stopwatch.GetElapsedTime(tEarly, Stopwatch.GetTimestamp()).TotalMilliseconds;
+                        }
+                        if (!_ending && !_faulted && !_unsupported && _symbols.SpellEffectsVerified)
+                        {
+                            long tVfxQ = Stopwatch.GetTimestamp();
+                            PumpDemandedVfxBanks();
+                            vfxQMs = Stopwatch.GetElapsedTime(tVfxQ, Stopwatch.GetTimestamp()).TotalMilliseconds;
+                        }
+                    }
                     if (!_faulted && !_unsupported && IsCombatFrame)
                     {
                         if (inQuest) UpdateCarriers();
                         if (!_ending && Frame.CombatAllowed && !_paused)
                         {
+                            long tReq = Stopwatch.GetTimestamp();
                             PumpRequests();
+                            long tFx = Stopwatch.GetTimestamp();
+                            reqMs = Stopwatch.GetElapsedTime(tReq, tFx).TotalMilliseconds;
                             PumpPendingEffects();
+                            fxMs = Stopwatch.GetElapsedTime(tFx, Stopwatch.GetTimestamp()).TotalMilliseconds;
                             PumpDragonFormWakeups(ownerCtx);
                             if (inQuest) PumpStrayEnemyLevels();
                         }
                     }
-                    if (CanCreateObject())
+                    if (canCreate)
                     {
-                        if (inQuest && !_ending)
-                            PumpEarlyMobPreload();
                         PumpRetirement(ownerCtx, frozen);
                         PumpActiveEffects(ownerCtx, frozen);
+                        long tProps = Stopwatch.GetTimestamp();
                         PumpTreasureChests(ownerCtx, frozen);
                         PumpXpShards(ownerCtx, frozen);
                         PumpSierokarte(ownerCtx, frozen);
                         PumpHistoriath(ownerCtx, frozen);
                         PumpRolanBeacons(ownerCtx, frozen);
                         PumpWagerAltars(ownerCtx, frozen);
+                        propsMs = Stopwatch.GetElapsedTime(tProps, Stopwatch.GetTimestamp()).TotalMilliseconds;
+                    }
+                    long tDef = Stopwatch.GetTimestamp();
+                    PumpDeferredAssetReleases();
+                    long tEnd = Stopwatch.GetTimestamp();
+                    defRelMs = Stopwatch.GetElapsedTime(tDef, tEnd).TotalMilliseconds;
+                    double totalMs = Stopwatch.GetElapsedTime(t0, tEnd).TotalMilliseconds;
+                    if (totalMs >= 40.0 && _slowPlacementLogs < 5)
+                    {
+                        _slowPlacementLogs++;
+                        _log($"hitch diagnostic (OnPlacementUpdate #{_slowPlacementLogs}): {totalMs:F1}ms (req={reqMs:F1}ms, fx={fxMs:F1}ms, early={earlyMs:F1}ms, vfxQ={vfxQMs:F1}ms, props={propsMs:F1}ms, defRel={defRelMs:F1}ms, actors={_actors.Count}, created={_contextEnemiesCreated})");
                     }
                 }
             }
             else if (_trainingCleanupPending && !blocked && CanCreateObject())
             {
-                PumpRetirement(TrainingContextSentinel, frozen: false);
-                PumpActiveEffects(TrainingContextSentinel, frozen: false);
-                PumpTreasureChests(TrainingContextSentinel, frozen: false);
-                PumpXpShards(TrainingContextSentinel, frozen: false);
-                PumpSierokarte(TrainingContextSentinel, frozen: false);
-                PumpHistoriath(TrainingContextSentinel, frozen: false);
-                PumpRolanBeacons(TrainingContextSentinel, frozen: false);
-                PumpWagerAltars(TrainingContextSentinel, frozen: false);
-                if (!HasPendingTrainingObjects())
+                PumpSessionCleanup(TrainingContextSentinel);
+                if (!HasPendingObjects(TrainingContextSentinel))
                 {
                     _trainingCleanupPending = false;
                     if (_context == 0 && !_trainingActive)
                         _placementActive = false;
                 }
+            }
+            else if (_faultCleanupContext != 0)
+            {
+                PumpFaultCleanup(blocked);
+            }
+            else if (!blocked)
+            {
+                PumpDeferredAssetReleases();
             }
             if (needVfx && !blocked)
             {
@@ -518,6 +582,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         }
         PruneActors();
         PruneInactiveEffects();
+        if (!blocked) PumpDeferredAssetReleases();
 
         if (!isTarget || phase != ArenaPhase || !offline || _faulted || _unsupported)
         {
@@ -545,7 +610,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
             _trainingAvailable = inTrainingStage;
             if (!inTrainingStage)
             {
-                if (_trainingActive) LeaveTrainingSandbox();
+                if (_trainingActive) LeaveTrainingSandbox(stageExit: true);
                 ClearTrainingDummy(resetScanTimer: false);
                 bool isTown = TrainingGate.IsTownPhase(phase);
                 bool hasPlayer = isTown && TryGetPlayer(out _, out _);
@@ -564,17 +629,26 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                 {
                     _lastLoggedTownPhase = 0;
                 }
-                long townRupies = canShop ? GetNativeRupies() : 0;
-                bool hasTownRupies = canShop && _symbols.RupieWalletVerified;
-                long townMsp = canShop ? GetNativeMsp() : 0;
-                bool hasTownMsp = canShop && _symbols.MspWalletVerified;
+                bool inTownSafe = isTown && offline && current == 0 && hasPlayer && !StageLoading();
+                _inTownForMenu = inTownSafe;
+                if (!inTownSafe)
+                    _mainMenu.TryConsumeOpenRequest();
+                bool escMenuOpen = inTownSafe && (_mainMenu.IsMenuOpen() || _mainMenu.HasPendingOpenRequest);
+                bool canReadWallet = canShop || escMenuOpen;
+                long townRupies = canReadWallet ? GetNativeRupies() : 0;
+                bool hasTownRupies = canReadWallet && _symbols.RupieWalletVerified;
+                long townMsp = canReadWallet ? GetNativeMsp() : 0;
+                bool hasTownMsp = canReadWallet && _symbols.MspWalletVerified;
                 string townName = TrainingGate.TownNameForPhase(phase);
                 Publish(new GameFrame(false, false, false, false, default, 0, PartyCount: 1, CanOpenMeta: canShop,
                     NativeRupies: townRupies, HasNativeRupies: hasTownRupies, LocationName: townName,
                     NativeMsp: townMsp, HasNativeMsp: hasTownMsp,
-                    CanPickDifficulty: canPickDifficulty), canShop ? dt : 0);
+                    CanPickDifficulty: canPickDifficulty,
+                    EscMainMenuOpen: escMenuOpen), canReadWallet ? dt : 0);
                 return;
             }
+            _inTownForMenu = false;
+            _mainMenu.TryConsumeOpenRequest();
 
             if (_trainingActive)
             {
@@ -609,7 +683,8 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                     LocationName: "Grandcypher Deck",
                     IsTraining: true,
                     NativeMsp: GetNativeMsp(),
-                    HasNativeMsp: _symbols.MspWalletVerified), dt);
+                    HasNativeMsp: _symbols.MspWalletVerified,
+                    NativeMenuOpen: blocked), dt);
                 if (_trainingActive)
                     ShiftFrozenTimers(TrainingContextSentinel, StageBlocked() || _paused);
                 return;
@@ -634,7 +709,9 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
             return;
         }
 
-        if (_trainingActive) LeaveTrainingSandbox();
+        _inTownForMenu = false;
+        _mainMenu.TryConsumeOpenRequest();
+        if (_trainingActive) LeaveTrainingSandbox(stageExit: true);
         ClearTrainingDummy(resetScanTimer: true);
 
         if (_context == 0)
@@ -650,8 +727,14 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
             _reportedSignals = 0;
             _questReadyAt = 0;
             _contextEnemiesCreated = 0;
-            _skillVfxPreloadCooldown = 0;
-            _earlyMobPreloadStarted = _earlyMobPreloadReleased = false;
+            _earlyMobPreloadIndex = 0;
+            _earlyMobPreloadCooldown = 0;
+            _activeWorldPropAsset = 0;
+            _activeWorldPropStartedAt = 0;
+            _openingWaveLogged = false;
+            _slowPlacementLogs = 0;
+            _slowStageLogs = 0;
+            _vfxBankQueue.Reset();
             _latestWaveMobLevel = 240;
             _nextStrayLevelSweep = 0;
             ResetFrozenTimerState();
@@ -753,7 +836,8 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
             HasNativeRupies: _symbols.RupieWalletVerified,
             SummonActive: _summonActive,
             NativeMsp: GetNativeMsp(),
-            HasNativeMsp: _symbols.MspWalletVerified), dt);
+            HasNativeMsp: _symbols.MspWalletVerified,
+            NativeMenuOpen: blocked), dt);
         if (_context != 0)
             ShiftFrozenTimers(_context, (StageBlocked() || _paused) && !_ending);
     }
@@ -763,7 +847,8 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         var previous = Frame;
         Frame = frame;
         if (previous.InQuest || frame.InQuest || previous.CanOpenMeta || frame.CanOpenMeta ||
-            previous.CanPickDifficulty || frame.CanPickDifficulty || previous.IsTraining || frame.IsTraining)
+            previous.CanPickDifficulty || frame.CanPickDifficulty || previous.IsTraining || frame.IsTraining ||
+            previous.EscMainMenuOpen || frame.EscMainMenuOpen)
         {
             _directorFrame = ++_directorFrameCount;
             try { _onFrame(this, dt); }
@@ -788,24 +873,30 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         _questStartTelopPlayed = _questStartTelopDeferred = false;
         _questReadyAt = 0;
         _contextEnemiesCreated = 0;
-        _skillVfxPreloadCooldown = 0;
-        _earlyMobPreloadStarted = _earlyMobPreloadReleased = false;
+        _earlyMobPreloadIndex = 0;
+        _earlyMobPreloadCooldown = 0;
+        _activeWorldPropAsset = 0;
+        _activeWorldPropStartedAt = 0;
+        _openingWaveLogged = false;
+        _slowPlacementLogs = 0;
+        _slowStageLogs = 0;
         _player = 0;
         _playerObject = 0;
         _latestWaveMobLevel = 240;
         _conflux.CloseOffer();
         SetDamageUncap(false);
         RestorePartyBaselines();
-        StopRequests(old);
-        ReleaseEarlyMobPreloadAssets();
-        ClearPendingEffects();
-        RetireAllTreasureChests(old);
-        RetireAllXpShards(old);
-        RetireAllSierokarte(old);
-        RetireAllHistoriath(old);
-        RetireAllRolan(old);
-        RetireAllWagerAltars(old);
-        RetireAllVfxDebug(old);
+        StopRequests(old, allowBlocking: true);
+        ReleaseEarlyMobPreloadAssets(allowBlocking: true);
+        ClearPendingEffects(allowBlocking: true);
+        RetireAllTreasureChests(old, allowBlocking: true);
+        RetireAllXpShards(old, allowBlocking: true);
+        RetireAllSierokarte(old, allowBlocking: true);
+        RetireAllHistoriath(old, allowBlocking: true);
+        RetireAllRolan(old, allowBlocking: true);
+        RetireAllWagerAltars(old, allowBlocking: true);
+        RetireAllVfxDebug(old, allowBlocking: true);
+        FlushDeferredAssetReleases();
         ClearCombatEvents();
         ReleaseSignals();
         RestoreCarriers(ScopedQuest(old));
@@ -835,31 +926,80 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         _gatekeeperExposures.Clear();
         Volatile.Write(ref _gatekeeperFrozenTime, 0);
         _paused = false;
+        _faultCleanupContext = 0; // a second fault (in the cleanup itself) ends the cleanup instead of repeating every frame
         if (_faulted) return;
         _faulted = true;
         _log($"native quest bridge disabled after {e.GetType().Name}: {e.Message}");
         try
         {
-            if (_trainingActive) LeaveTrainingSandbox();
+            _inTownForMenu = false;
+            _mainMenu.TryConsumeOpenRequest();
+            var cleanupCtx = _trainingActive || _trainingCleanupPending ? TrainingContextSentinel : _context;
+            if (_trainingActive) LeaveTrainingSandbox(stageExit: true);
+            var faultCtx = _context;
+            _activeWorldPropAsset = 0;
+            _activeWorldPropStartedAt = 0;
             _conflux.CloseOffer();
             SetDamageUncap(false);
             RestorePartyBaselines();
-            StopRequests(_context);
-            ReleaseEarlyMobPreloadAssets();
-            ClearPendingEffects();
-            RetireAllTreasureChests(_context);
-            RetireAllXpShards(_context);
-            RetireAllSierokarte(_context);
-            RetireAllHistoriath(_context);
-            RetireAllRolan(_context);
-            RetireAllWagerAltars(_context);
-            RetireAllVfxDebug(_context);
+            StopRequests(faultCtx, allowBlocking: true);
+            ReleaseEarlyMobPreloadAssets(allowBlocking: true);
+            ClearPendingEffects(allowBlocking: true);
+            RetireAllTreasureChests(faultCtx, allowBlocking: true);
+            RetireAllXpShards(faultCtx, allowBlocking: true);
+            RetireAllSierokarte(faultCtx, allowBlocking: true);
+            RetireAllHistoriath(faultCtx, allowBlocking: true);
+            RetireAllRolan(faultCtx, allowBlocking: true);
+            RetireAllWagerAltars(faultCtx, allowBlocking: true);
+            RetireAllVfxDebug(faultCtx, allowBlocking: true);
+            FlushDeferredAssetReleases();
             ReleaseSignals();
-            RestoreCarriers(ScopedQuest(_context));
+            RestoreCarriers(ScopedQuest(faultCtx));
             foreach (var actor in _actors.Values)
-                if (actor.Context == _context && actor.RetireAt == 0) actor.RetireAt = Stopwatch.GetTimestamp();
+                if (actor.Context == faultCtx && actor.RetireAt == 0) actor.RetireAt = Stopwatch.GetTimestamp();
+            foreach (var effect in _activeEffects)
+                if (effect.Context == faultCtx) effect.RetireAt = Stopwatch.GetTimestamp();
+            if (cleanupCtx != 0 && ReadMemory(_symbols.Phase, out _faultCleanupPhase))
+                _faultCleanupContext = cleanupCtx;
         }
         catch (Exception cleanup) { _log($"native cleanup fault ({cleanup.GetType().Name}: {cleanup.Message})"); }
+        finally
+        {
+            _trainingCleanupPending = false;
+            _context = 0;
+            _placementActive = false;
+        }
+    }
+
+    /// <summary>Destroys what a faulted session created while its stage is still up. It creates and loads nothing.</summary>
+    private void PumpFaultCleanup(bool blocked)
+    {
+        nint context = _faultCleanupContext;
+        // The game destroys the rest itself once the stage or quest is gone.
+        if (!ReadMemory(_symbols.Phase, out uint phase) || phase != _faultCleanupPhase ||
+            (context != TrainingContextSentinel && CurrentContext(out _) != context))
+        {
+            _faultCleanupContext = 0;
+            return;
+        }
+        if (blocked || !CanCreateObject()) return;
+        PumpSessionCleanup(context);
+        if (HasPendingObjects(context)) return;
+        _faultCleanupContext = 0;
+        _log("removed the enemies and props of the faulted session");
+    }
+
+    private void PumpSessionCleanup(nint context)
+    {
+        PumpRetirement(context, frozen: false);
+        PumpActiveEffects(context, frozen: false);
+        PumpTreasureChests(context, frozen: false);
+        PumpXpShards(context, frozen: false);
+        PumpSierokarte(context, frozen: false);
+        PumpHistoriath(context, frozen: false);
+        PumpRolanBeacons(context, frozen: false);
+        PumpWagerAltars(context, frozen: false);
+        PumpDeferredAssetReleases();
     }
 
     private nint CurrentContext(out int id)
@@ -1884,6 +2024,9 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
     public bool TryConsumeQuestCounterPrompt() =>
         Interlocked.Exchange(ref _questCounterPromptPending, 0) != 0;
 
+    public bool TryConsumeNativeMenuOpen() =>
+        _inTownForMenu && _mainMenu.TryConsumeOpenRequest();
+
     public bool CancelOrderedQuest()
     {
         if (!OnStageThread || !_symbols.QuestCounterVerified || _symbols.QuestCounterManager == 0 || _symbols.DeleteOrderQuest == 0)
@@ -2255,9 +2398,10 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
 
     private nint GetOrAllocBgmAnsi(string eventName)
     {
-        if (string.IsNullOrWhiteSpace(eventName)) return 0;
+        if (_disposed || string.IsNullOrWhiteSpace(eventName)) return 0;
         lock (_bgmAnsiCache)
         {
+            if (_disposed) return 0;
             if (!_bgmAnsiCache.TryGetValue(eventName, out var ptr))
             {
                 ptr = Marshal.StringToHGlobalAnsi(eventName);
@@ -2269,18 +2413,20 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
 
     public void SetStageBgmOverride(string? eventName)
     {
+        if (_disposed) return;
         var ptr = string.IsNullOrWhiteSpace(eventName) ? 0 : GetOrAllocBgmAnsi(eventName);
+        Volatile.Write(ref _stageBgmOverrideName, ptr == 0 ? null : eventName);
         Volatile.Write(ref _stageBgmOverrideAnsi, ptr);
     }
 
     public bool PlayStageBgm(string eventName)
     {
-        if (!StageBgmReady || string.IsNullOrWhiteSpace(eventName))
+        if (_disposed || !StageBgmReady || string.IsNullOrWhiteSpace(eventName))
             return false;
         if (!ReadMemory(_symbols.WwiseBgmObjGlobal, out nint bgmObj) || (nuint)bgmObj <= 0x10000)
             return false;
         var ptr = GetOrAllocBgmAnsi(eventName);
-        if (ptr == 0) return false;
+        if (ptr == 0 || _disposed) return false;
         try
         {
             t_invokingStageBgm = true;
@@ -2293,22 +2439,28 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
 
     public void RestoreTownBgm()
     {
-        var saved = Volatile.Read(ref _lastTownBgmEvent);
-        if (string.IsNullOrWhiteSpace(saved))
-        {
-            // Verified against Relink 2.1.1 BGM.bnk HIRC events when previewing before any town BGM event was captured.
-            saved = ReadMemory(_symbols.Phase, out uint ph) && TrainingGate.IsSeedhollowPhase(ph)
-                ? "BGM_St_YellowTown1"
-                : "BGM_St_RedTown1";
-        }
-        PlayStageBgm(saved);
+        uint ph = ReadMemory(_symbols.Phase, out uint loaded) ? loaded : 0u;
+        var cap = Volatile.Read(ref _lastTownBgm);
+        var saved = TrainingGate.SelectTownBgmRestore(ph, cap?.Phase ?? 0, cap?.EventName);
+        if (saved is not null)
+            PlayStageBgm(saved);
     }
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _inTownForMenu = false;
+        _mainMenu.Dispose();
+        if (OnGameThread) FlushDeferredAssetReleases();
         Volatile.Write(ref _stageBgmOverrideAnsi, 0);
+        Volatile.Write(ref _stageBgmOverrideName, null);
+        // Detach the audio hooks before freeing their cached ANSI buffers so no hook can dereference a freed pointer.
+        try { _wwisePostEventHook?.Disable(); } catch { }
+        try { _bgmPostEventHook?.Disable(); } catch { }
+        try { _playSeByNameHook?.Disable(); } catch { }
         lock (_bgmAnsiCache)
         {
+            _disposed = true;
             foreach (var ptr in _bgmAnsiCache.Values)
             {
                 if (ptr != 0)
@@ -2327,6 +2479,23 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         eventName.StartsWith("BGM_St_", StringComparison.OrdinalIgnoreCase) ||
         eventName.StartsWith("BGM_Ev_", StringComparison.OrdinalIgnoreCase);
 
+    private byte* ApplyStageBgmRedirect(byte* eventName, string name)
+    {
+        nint overrideAnsi = Volatile.Read(ref _stageBgmOverrideAnsi);
+        string? overrideName = Volatile.Read(ref _stageBgmOverrideName);
+        if (overrideAnsi == 0 || overrideName is null ||
+            name.Equals(overrideName, StringComparison.OrdinalIgnoreCase) || !ShouldRedirectStageBgmEvent(name))
+            return eventName;
+
+        long nowMs = Environment.TickCount64;
+        if (nowMs >= Volatile.Read(ref _nextBgmRedirectLogMs))
+        {
+            Volatile.Write(ref _nextBgmRedirectLogMs, nowMs + 5000);
+            _log($"stage bgm: redirected {name} -> {overrideName}");
+        }
+        return (byte*)overrideAnsi;
+    }
+
     private int OnBgmPostEvent(byte* eventName, uint flags)
     {
         try
@@ -2336,7 +2505,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                 IsCapturableTownBgmEvent(name) &&
                 ReadMemory(_symbols.Phase, out uint ph) && TrainingGate.IsTownPhase(ph))
             {
-                Volatile.Write(ref _lastTownBgmEvent, name);
+                Volatile.Write(ref _lastTownBgm, new TownBgmCapture(ph, name));
             }
             if (IsSurvivorsAudioScoped)
             {
@@ -2349,6 +2518,7 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                     }
                     return 1;
                 }
+                eventName = ApplyStageBgmRedirect(eventName, name);
             }
         }
         catch { /* Keep BGM event dispatch safe. */ }
@@ -2364,15 +2534,13 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
                 IsCapturableTownBgmEvent(name) &&
                 ReadMemory(_symbols.Phase, out uint ph) && TrainingGate.IsTownPhase(ph))
             {
-                Volatile.Write(ref _lastTownBgmEvent, name);
+                Volatile.Write(ref _lastTownBgm, new TownBgmCapture(ph, name));
             }
             if (IsSurvivorsAudioScoped)
             {
                 if (ShouldSuppressSurvivorsBgmEvent(name, _em7600Present))
                     return 0u;
-                nint overrideAnsi = Volatile.Read(ref _stageBgmOverrideAnsi);
-                if (overrideAnsi != 0 && (nint)eventName != overrideAnsi && ShouldRedirectStageBgmEvent(name))
-                    eventName = (byte*)overrideAnsi;
+                eventName = ApplyStageBgmRedirect(eventName, name);
             }
         }
         catch { /* Keep Wwise BGM event dispatch safe. */ }
@@ -2863,7 +3031,13 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
             return false;
         if (_trainingActive) return true;
         _trainingActive = true;
+        _trainingEnteredAt = Stopwatch.GetTimestamp();
         _trainingCleanupPending = false;
+        _activeWorldPropAsset = 0;
+        _activeWorldPropStartedAt = 0;
+        _slowPlacementLogs = 0;
+        _slowStageLogs = 0;
+        _vfxBankQueue.Reset();
         _paused = false;
         _ending = false;
         ResetFrozenTimerState();
@@ -2940,11 +3114,14 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         catch { return false; }
     }
 
-    private void LeaveTrainingSandbox()
+    private void LeaveTrainingSandbox(bool stageExit = false)
     {
         if (!_trainingActive) return;
         _trainingActive = false;
+        _trainingEnteredAt = 0;
         _trainingCameraZoom = false;
+        _activeWorldPropAsset = 0;
+        _activeWorldPropStartedAt = 0;
         _combatHooksActive = false;
         Volatile.Write(ref _partyBehaviorPtrs, []);
         Volatile.Write(ref _partySlotBehaviors, []);
@@ -2959,43 +3136,44 @@ internal sealed unsafe partial class NativeBridge : IGameBridge
         _conflux.CloseOffer();
         SetDamageUncap(false);
         RestorePartyBaselines();
-        StopRequests(TrainingContextSentinel);
-        ClearPendingEffects();
-        RetireAllTreasureChests(TrainingContextSentinel);
-        RetireAllXpShards(TrainingContextSentinel);
-        RetireAllSierokarte(TrainingContextSentinel);
-        RetireAllHistoriath(TrainingContextSentinel);
-        RetireAllRolan(TrainingContextSentinel);
-        RetireAllWagerAltars(TrainingContextSentinel);
+        StopRequests(TrainingContextSentinel, allowBlocking: stageExit);
+        ClearPendingEffects(allowBlocking: stageExit);
+        RetireAllTreasureChests(TrainingContextSentinel, allowBlocking: stageExit);
+        RetireAllXpShards(TrainingContextSentinel, allowBlocking: stageExit);
+        RetireAllSierokarte(TrainingContextSentinel, allowBlocking: stageExit);
+        RetireAllHistoriath(TrainingContextSentinel, allowBlocking: stageExit);
+        RetireAllRolan(TrainingContextSentinel, allowBlocking: stageExit);
+        RetireAllWagerAltars(TrainingContextSentinel, allowBlocking: stageExit);
+        if (stageExit) FlushDeferredAssetReleases();
         ClearCombatEvents();
         var now = Stopwatch.GetTimestamp();
         foreach (var actor in _actors.Values)
             if (actor.Context == TrainingContextSentinel && actor.RetireAt == 0) actor.RetireAt = now;
         foreach (var effect in _activeEffects)
             if (effect.Context == TrainingContextSentinel) effect.RetireAt = now;
-        _trainingCleanupPending = HasPendingTrainingObjects();
+        _trainingCleanupPending = !stageExit && HasPendingObjects(TrainingContextSentinel);
         _placementActive = _context != 0 || _trainingCleanupPending;
-        _log("exited Chaos++ Survivors Training Sandbox; restored party baselines and scheduled sandbox cleanup");
+        _log($"exited Chaos++ Survivors Training Sandbox{(stageExit ? " (stage exit)" : "")}; restored party baselines and scheduled sandbox cleanup");
     }
 
-    private bool HasPendingTrainingObjects()
+    private bool HasPendingObjects(nint context)
     {
         foreach (var actor in _actors.Values)
-            if (actor.Context == TrainingContextSentinel) return true;
+            if (actor.Context == context) return true;
         foreach (var effect in _activeEffects)
-            if (effect.Context == TrainingContextSentinel) return true;
+            if (effect.Context == context) return true;
         foreach (var chest in _treasureChests.Values)
-            if (chest.Context == TrainingContextSentinel) return true;
+            if (chest.Context == context) return true;
         foreach (var shard in _xpShards.Values)
-            if (shard.Context == TrainingContextSentinel) return true;
+            if (shard.Context == context) return true;
         foreach (var npc in _sierokartes.Values)
-            if (npc.Context == TrainingContextSentinel) return true;
+            if (npc.Context == context) return true;
         foreach (var npc in _historiaths.Values)
-            if (npc.Context == TrainingContextSentinel) return true;
+            if (npc.Context == context) return true;
         foreach (var b in _rolans.Values)
-            if (b.Context == TrainingContextSentinel) return true;
+            if (b.Context == context) return true;
         foreach (var a in _wagerAltars.Values)
-            if (a.Context == TrainingContextSentinel) return true;
+            if (a.Context == context) return true;
         return false;
     }
 

@@ -4,13 +4,20 @@
     <TargetFramework>net9.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
+    <Reference Include="Reloaded.Hooks.Definitions" HintPath="..\lib\Reloaded.Hooks.Definitions.dll" />
+    <Reference Include="Reloaded.Mod.Interfaces" HintPath="..\lib\Reloaded.Mod.Interfaces.dll" />
     <Compile Include="../Contracts.cs" Link="Contracts.cs" />
     <Compile Include="../Run/*.cs" LinkBase="Run" />
     <Compile Include="../Native/TrainingGate.cs" Link="Native/TrainingGate.cs" />
     <Compile Include="../Native/EffectPlacement.cs" Link="Native/EffectPlacement.cs" />
+    <Compile Include="../Native/NativeMainMenu.cs" Link="Native/NativeMainMenu.cs" />
+    <Compile Include="../Native/InputBlock.cs" Link="Native/InputBlock.cs" />
+    <Compile Include="../Native/InputBlock.Held.cs" Link="Native/InputBlock.Held.cs" />
+    <Compile Include="../Log.cs" Link="Log.cs" />
     <EmbeddedResource Include="../Run/vfx_catalog.tsv" LogicalName="vfx_catalog.tsv" />
     <EmbeddedResource Include="../Run/vfx_names.tsv" LogicalName="vfx_names.tsv" />
   </ItemGroup>

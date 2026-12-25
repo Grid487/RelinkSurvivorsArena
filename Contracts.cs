@@ -107,6 +107,47 @@ internal readonly record struct PartyMemberRuntimeMods(
     bool HasRolanSecondWind = false,
     float RolanShieldFraction = 0f);
 
+/// <summary>
+/// Suppresses confirm keys/buttons (<c>Enter</c>, <c>Space</c>, <c>MouseLeft</c>, gamepad <c>A</c>)
+/// that were already held when the Hub opened from the native ESC Main Menu until each one is released.
+/// </summary>
+internal struct OpeningConfirmGuard
+{
+    public const int Enter = 1 << 0;
+    public const int Space = 1 << 1;
+    public const int MouseLeft = 1 << 2;
+    public const int PadA = 1 << 3;
+
+    private int _heldMask;
+
+    public readonly bool IsActive => _heldMask != 0;
+    public readonly bool IsSuppressed(int mask) => (_heldMask & mask) != 0;
+    public void Arm(int currentlyHeldMask) => _heldMask = currentlyHeldMask;
+    public void Clear() => _heldMask = 0;
+
+    public int Update(int currentlyHeldMask)
+    {
+        _heldMask &= currentlyHeldMask;
+        return _heldMask;
+    }
+
+    /// <summary>
+    /// Right-clicking inside the Town Hub acts identically to <c>Esc</c> (returning to the native ESC Main Menu)
+    /// only when the Hub was opened from the native ESC Main Menu—never when opened via <c>F4</c> or outside the viewport.
+    /// </summary>
+    public static bool ShouldRightClickCloseTownHub(
+        bool town,
+        bool hasTownHub,
+        bool openedFromNativeMenu,
+        bool rightClickPressed,
+        Vector2 mousePos,
+        Vector2 displaySize) =>
+        town && hasTownHub && openedFromNativeMenu && rightClickPressed &&
+        displaySize.X > 0f && displaySize.Y > 0f &&
+        mousePos.X >= 0f && mousePos.Y >= 0f &&
+        mousePos.X <= displaySize.X && mousePos.Y <= displaySize.Y;
+}
+
 internal readonly record struct GameFrame(
     bool InQuest,
     bool Ready,
@@ -129,7 +170,10 @@ internal readonly record struct GameFrame(
     long NativeMsp = 0,
     bool HasNativeMsp = false,
     // In town after ordering at the Quest Counter: the difficulty selector may open even over the game's own menu.
-    bool CanPickDifficulty = false);
+    bool CanPickDifficulty = false,
+    bool NativeMenuOpen = false,
+    // True only when the root ESC Main Menu (ControllerPauseTop, not a submenu) is open in offline town.
+    bool EscMainMenuOpen = false);
 
 internal enum SpawnStatus { Waiting, Spawned, Rejected }
 
@@ -188,7 +232,7 @@ internal static class CritOverflow
 
     public const float MaxSbaBonusPercent = 2000f;
     public const float MaxSkillBonusPercent = 2000f;
-    public const float MaxSummonBonusPercent = 2000f;
+    public const float MaxSummonBonusPercent = 4000f;
     public const float MaxCombinedTypeBonusPercent = 1200f;
     // Effectively uncapped Crit Damage bonus fraction (e.g., 1.20 = +120% crit dmg => 2.20x post-cap);
     // bounded only by finite-float sanity while MaxSafeNativeDamage protects native int32 conversion.
@@ -961,6 +1005,10 @@ internal interface IGameBridge
     /// </summary>
     SpellVisualTicket SpawnSpellProjectile(MarkerKind spell, Vector3 origin, Vector3 direction, float speed, float travelSeconds, bool playSound = true) =>
         SpawnSpellEffect(spell, origin, 2f, 1f, 1, playSound);
+    void WarmupAttackVfx(UpgradeId upgrade) { }
+    void WarmupRuneVfx(RuneId rune) { }
+    void WarmupMasteryVfx(HeroMasteryKit kit) { }
+    void WarmupVfxBank(uint objectId) { }
     int SpawnTreasureChest(Vector3 position) => 0;
     bool TryGetTreasureChestPosition(int chestId, out Vector3 position) { position = default; return false; }
     TreasureChestVisualState GetTreasureChestState(int chestId) => TreasureChestVisualState.Unavailable;
@@ -1026,6 +1074,7 @@ internal interface IGameBridge
     void SyncQuestClock(double? remainingSeconds);
     void SetDifficultyModifiers(float enemyDamageMultiplier, float enemyCoolTimeRate, int extraMobAttackTokens) { }
     bool TryConsumeQuestCounterPrompt() => false;
+    bool TryConsumeNativeMenuOpen() => false;
     bool CancelOrderedQuest() => false;
 }
 
@@ -1205,7 +1254,7 @@ internal enum MarkerKind
     MasteryEustaceThunderBurst,
     MasteryEugenDemolition,
     MasteryEugenCausticHaze,
-    // 2026-11-28 hero-matched Mastery VFX (data.i-verified).
+    // 2026-11-28 hero-matched Mastery VFX (data.i-verified; see MODLOG).
     MasterySiegfriedRockBurst,     // em0005 #18   Goblin Warrior shield-slam rock burst (Siegfried M1 T3)
     MasterySiegfriedWyrmCleave,    // em2200 #2090 Id rush-slash wave, travels forward like Id's shot (Siegfried M2 T2)
     MasterySiegfriedEbonQuake,     // em0005 #3002 Goblin Warrior overdrive rock burst (Siegfried M3 T3)
@@ -1301,7 +1350,7 @@ internal enum HudAction
     ToggleStageMusic, SelectAllStageMusic, ResetStageMusic, PreviewStageMusic, StopStageMusicPreview,
     ConfirmDifficulty, CancelDifficulty, OpenDifficultySelect, ClaimUnlock
 }
-internal readonly record struct HudCommand(int OfferId, HudAction Action, int Choice, uint ItemId = 0, int Quantity = 1);
+internal readonly record struct HudCommand(int OfferId, HudAction Action, int Choice, uint ItemId = 0, int Quantity = 1, bool Hyper = false);
 
 internal sealed record DifficultySelectState(
     int PromptId,
@@ -1309,7 +1358,8 @@ internal sealed record DifficultySelectState(
     int HighestUnlocked,
     int HighestCleared,
     bool EnforceUnlocks,
-    bool FromQuestCounter);
+    bool FromQuestCounter,
+    bool HyperSelected = false);
 
 internal enum RolanTier { C = 0, B = 1, A = 2, S = 3, SPlus = 4, SPlusPlus = 5 }
 
@@ -1804,7 +1854,8 @@ internal readonly record struct RunHighlightSummary(
     int WagerPushes = 0,
     int WagerBusts = 0,
     QuestDifficulty Difficulty = QuestDifficulty.Standard,
-    float RewardsMultiplier = 1f);
+    float RewardsMultiplier = 1f,
+    bool Hyper = false);
 
 internal readonly record struct RewardHudState(
     float FeverMeter,
@@ -1830,6 +1881,8 @@ internal readonly record struct RewardHudState(
     float WagerAltarRemainingSeconds = 0f,
     int WagerAttempts = 0,
     long WagerNetGold = 0);
+
+internal sealed record BossCutInState(int Id, int Model, string Name, int PartnerModel, string? PartnerName, int Level, int Slot, int SlotCount);
 
 internal sealed record StageMusicState(
     string[] SelectedIds,
@@ -1914,7 +1967,13 @@ internal sealed record HudState(
     string? AvailableUpdateVersion = null,
     string? AvailableUpdatePage = null,
     DifficultySelectState? ActiveDifficultySelect = null,
-    QuestDifficulty ActiveDifficulty = QuestDifficulty.Standard);
+    QuestDifficulty ActiveDifficulty = QuestDifficulty.Standard,
+    bool NativeHudHidden = false,
+    bool HyperMode = false,
+    int BossIntervalSeconds = Encounters.BossIntervalSeconds,
+    int MerchantStaySeconds = 30,
+    BossCutInState? BossCutIn = null,
+    bool MetaOpenedFromNativeMenu = false);
 
 internal static class DefenseScaling
 {
